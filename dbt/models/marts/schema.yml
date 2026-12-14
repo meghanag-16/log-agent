@@ -1,0 +1,17 @@
+version: 2
+
+models:
+  - name: block_sequences
+    description: Ordered template ids per HDFS block, with the label from anomaly_label.csv.
+    columns:
+      - name: block_id
+        data_tests: [unique, not_null]
+      - name: template_ids
+        data_tests: [not_null]
+      - name: n_events
+        data_tests: [not_null]
+  - name: log_templates
+    description: Drain3 templates with line counts and log levels.
+    columns:
+      - name: template_id
+        data_tests: [unique, not_null]

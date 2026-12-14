@@ -1,0 +1,14 @@
+# Connection settings come from the same environment variables as the Python code,
+# so run dbt with:  uv run --env-file .env dbt build --project-dir dbt --profiles-dir dbt
+log_agent:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('POSTGRES_HOST', 'localhost') }}"
+      port: "{{ env_var('POSTGRES_PORT', '5433') | int }}"
+      user: "{{ env_var('POSTGRES_USER', 'logagent') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD', 'logagent') }}"
+      dbname: "{{ env_var('POSTGRES_DB', 'logagent') }}"
+      schema: "{{ env_var('DBT_SCHEMA', 'analytics') }}"
+      threads: 4

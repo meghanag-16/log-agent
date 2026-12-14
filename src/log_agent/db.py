@@ -1,0 +1,110 @@
+"""Database tables for ingested logs, and small helpers around them.
+
+All ingested data lives in one schema (RAW_SCHEMA, default "raw"). dbt reads these
+tables as sources and builds its models in a separate schema. Tables are created with
+CREATE ... IF NOT EXISTS, so running the setup again is safe.
+"""
+
+from __future__ import annotations
+
+import psycopg
+from psycopg import sql
+
+# {schema} is filled in with a safely quoted identifier.
+_DDL = """
+CREATE SCHEMA IF NOT EXISTS {schema};
+
+-- One row per input line. (source, line_no) is the idempotency key: the same line read
+-- again, by the batch loader or the stream consumer, is never inserted twice.
+CREATE TABLE IF NOT EXISTS {schema}.raw_logs (
+    source          text        NOT NULL,
+    line_no         bigint      NOT NULL,
+    ts              timestamp,              -- NULL only when the line header did not parse
+    pid             integer,
+    level           text,
+    component       text,
+    content         text        NOT NULL,  -- original message body, internal use only
+    content_masked  text        NOT NULL,  -- IPs, emails, block IDs and UUIDs replaced
+    template_id     integer     NOT NULL,  -- Drain3 cluster id
+    params          text[]      NOT NULL,  -- original values at the variable positions
+    ingested_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (source, line_no)
+);
+
+-- A line can name more than one HDFS block, so blocks are kept in their own table.
+CREATE TABLE IF NOT EXISTS {schema}.log_line_blocks (
+    source   text   NOT NULL,
+    line_no  bigint NOT NULL,
+    block_id text   NOT NULL,
+    PRIMARY KEY (source, line_no, block_id)
+);
+
+CREATE TABLE IF NOT EXISTS {schema}.templates (
+    template_id   integer     PRIMARY KEY,
+    template      text        NOT NULL,
+    first_seen_at timestamptz NOT NULL DEFAULT now(),
+    updated_at    timestamptz NOT NULL DEFAULT now()
+);
+
+-- Labels from anomaly_label.csv, one per block.
+CREATE TABLE IF NOT EXISTS {schema}.block_labels (
+    block_id   text    PRIMARY KEY,
+    label      text    NOT NULL CHECK (label IN ('Normal', 'Anomaly')),
+    is_anomaly boolean GENERATED ALWAYS AS (label = 'Anomaly') STORED
+);
+
+-- Highest line number committed per source. Lets a re-run resume instead of re-parsing.
+CREATE TABLE IF NOT EXISTS {schema}.ingest_checkpoints (
+    source       text        PRIMARY KEY,
+    last_line_no bigint      NOT NULL,
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+
+-- Saved Drain3 state, written in the same transaction as each batch of rows,
+-- so template ids and stored rows can never drift apart after a crash.
+CREATE TABLE IF NOT EXISTS {schema}.parser_state (
+    id         integer     PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    state      bytea       NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+"""
+
+# Arbitrary constant used as the advisory lock key for ingestion.
+_INGEST_LOCK_KEY = 7_420_191
+
+
+def connect(database_url: str) -> psycopg.Connection:
+    # Autocommit, so that every `with conn.transaction():` block is a real transaction
+    # that commits on exit. Without it, an earlier SELECT opens an implicit transaction
+    # and the block only becomes a savepoint inside it, leaving the batch uncommitted.
+    return psycopg.connect(database_url, connect_timeout=10, autocommit=True)
+
+
+def create_tables(conn: psycopg.Connection, schema: str) -> None:
+    with conn.transaction():
+        conn.execute(sql.SQL(_DDL).format(schema=sql.Identifier(schema)))
+
+
+def try_ingest_lock(conn: psycopg.Connection) -> bool:
+    """Only one ingest process may run at a time, because they share one Drain3 state.
+
+    A session-level advisory lock is released automatically when the connection closes.
+    """
+    return bool(conn.execute("SELECT pg_try_advisory_lock(%s)", (_INGEST_LOCK_KEY,)).fetchone()[0])
+
+
+def get_checkpoint(conn: psycopg.Connection, schema: str, source: str) -> int:
+    row = conn.execute(
+        sql.SQL("SELECT last_line_no FROM {}.ingest_checkpoints WHERE source = %s").format(
+            sql.Identifier(schema)
+        ),
+        (source,),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def load_parser_state(conn: psycopg.Connection, schema: str) -> bytes | None:
+    row = conn.execute(
+        sql.SQL("SELECT state FROM {}.parser_state WHERE id = 1").format(sql.Identifier(schema))
+    ).fetchone()
+    return bytes(row[0]) if row else None

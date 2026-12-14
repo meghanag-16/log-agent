@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - name: Unit tests
+        run: uv run pytest
+
+  integration-e2e:
+    # Starts the same docker compose stack used locally (Postgres + pgvector, Ollama, Redpanda),
+    # pulls both models, then runs the integration and end-to-end tests. Ollama runs on the CPU.
+    needs: [lint, unit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - name: Create .env from the example
+        run: cp .env.example .env
+      - name: Start services
+        run: docker compose --profile stream up -d --wait --wait-timeout 180
+      - name: Pull models
+        run: |
+          set -a; . ./.env; set +a
+          docker compose exec -T ollama ollama pull "$LLM_MODEL"
+          docker compose exec -T ollama ollama pull "$EMBED_MODEL"
+      - name: Wait until every service passes the health check
+        run: |
+          for i in $(seq 1 30); do
+            uv run --env-file .env log-agent-check && exit 0
+            sleep 5
+          done
+          exit 1
+      - name: Integration tests
+        run: uv run --env-file .env pytest -m integration
+      - name: End-to-end tests
+        run: uv run --env-file .env pytest -m e2e
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose --profile stream logs --tail 200
+      - name: Stop services
+        if: always()
+        run: docker compose --profile stream down -v

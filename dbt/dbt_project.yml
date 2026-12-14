@@ -1,0 +1,26 @@
+name: log_agent
+version: "0.1.0"
+config-version: 2
+profile: log_agent
+
+model-paths: ["models"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+flags:
+  # dbt sends anonymous usage events to an outside server by default. This project
+  # promises that nothing leaves the machine, so tracking is switched off.
+  send_anonymous_usage_stats: false
+
+vars:
+  # A partial load (--max-lines) leaves some labelled blocks without log lines.
+  # Run with --vars '{label_coverage_severity: warn}' to report that as a warning only.
+  label_coverage_severity: error
+
+models:
+  log_agent:
+    base:
+      +materialized: view
+    marts:
+      +materialized: table

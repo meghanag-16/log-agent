@@ -1,0 +1,34 @@
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets
+.env
+
+# Data (HDFS_v1 is ~1.5 GB, never commit it)
+data/raw/*
+!data/raw/.gitkeep
+data/processed/
+
+# dbt
+dbt/**/target/
+dbt/**/dbt_packages/
+dbt/**/logs/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# dbt writes a per-machine id here
+dbt/.user.yml
+
+# Private planning notes, kept out of the public repository
+AIOps log agent.txt

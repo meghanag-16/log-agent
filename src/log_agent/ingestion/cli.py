@@ -1,0 +1,187 @@
+"""Command line entry point:  uv run --env-file .env log-agent-ingest <command>
+
+Commands
+  download   download HDFS_v1 from Zenodo and extract HDFS.log and anomaly_label.csv
+  init-db    create the ingestion tables (also done automatically by the other commands)
+  batch      load a log file in batches
+  labels     load anomaly_label.csv
+  produce    replay a log file into Redpanda (simulated stream)
+  consume    read from Redpanda and load into PostgreSQL
+  status     print row counts and checkpoints
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from psycopg import sql
+
+from log_agent import db
+from log_agent.config import Settings, load_settings
+from log_agent.ingestion import download as dl
+
+DATA_DIR = Path("data/raw")
+DEFAULT_LOG = DATA_DIR / "HDFS_v1" / "HDFS.log"
+DEFAULT_LABELS = DATA_DIR / "HDFS_v1" / "anomaly_label.csv"
+
+
+def _connect_ready(s: Settings):
+    conn = db.connect(s.database_url)
+    db.create_tables(conn, s.raw_schema)
+    return conn
+
+
+def _locked(conn) -> bool:
+    if db.try_ingest_lock(conn):
+        return True
+    print("another ingest is already running (it holds the ingest lock); try again later")
+    return False
+
+
+def cmd_download(args, s: Settings) -> int:
+    zip_path = dl.download(args.url, DATA_DIR / "HDFS_v1.zip")
+    files = dl.extract(zip_path, DATA_DIR / "HDFS_v1")
+    for name, path in files.items():
+        print(f"{name}: {path} ({path.stat().st_size / 2**20:,.0f} MiB)")
+    return 0
+
+
+def cmd_init_db(args, s: Settings) -> int:
+    with _connect_ready(s):
+        print(f"tables ready in schema {s.raw_schema}")
+    return 0
+
+
+def cmd_batch(args, s: Settings) -> int:
+    from log_agent.ingestion.batch import run_batch
+
+    with _connect_ready(s) as conn:
+        if not _locked(conn):
+            return 1
+        r = run_batch(
+            conn,
+            s.raw_schema,
+            args.file,
+            args.source or args.file.name,
+            batch_size=args.batch_size,
+            max_lines=args.max_lines,
+        )
+    print(
+        f"done: {r.lines_seen:,} lines read, {r.rows_inserted:,} new rows, "
+        f"{r.block_links_inserted:,} new block links"
+    )
+    return 0
+
+
+def cmd_labels(args, s: Settings) -> int:
+    from log_agent.ingestion.labels import load_labels
+
+    with _connect_ready(s) as conn:
+        n = load_labels(conn, s.raw_schema, args.file)
+    print(f"{n:,} labels loaded")
+    return 0
+
+
+def cmd_produce(args, s: Settings) -> int:
+    from log_agent.ingestion.stream import produce_file
+
+    produce_file(
+        s.redpanda_brokers,
+        args.topic or s.stream_topic,
+        args.file,
+        args.source or args.file.name,
+        start_after=args.start_after,
+        max_lines=args.max_lines,
+        rate=args.rate,
+    )
+    return 0
+
+
+def cmd_consume(args, s: Settings) -> int:
+    from log_agent.ingestion.stream import consume
+
+    with _connect_ready(s) as conn:
+        if not _locked(conn):
+            return 1
+        r = consume(
+            conn,
+            s.raw_schema,
+            s.redpanda_brokers,
+            args.topic or s.stream_topic,
+            group_id=args.group,
+            batch_size=args.batch_size,
+            idle_seconds=args.idle_seconds,
+        )
+    print(f"done: {r.lines_seen:,} messages, {r.rows_inserted:,} new rows")
+    return 0
+
+
+def cmd_status(args, s: Settings) -> int:
+    with _connect_ready(s) as conn:
+        sch = sql.Identifier(s.raw_schema)
+        for table in ("raw_logs", "log_line_blocks", "templates", "block_labels"):
+            n = conn.execute(
+                sql.SQL("SELECT count(*) FROM {}.{}").format(sch, sql.Identifier(table))
+            ).fetchone()[0]
+            print(f"{table}: {n:,} rows")
+        for source, last in conn.execute(
+            sql.SQL(
+                "SELECT source, last_line_no FROM {}.ingest_checkpoints ORDER BY source"
+            ).format(sch)
+        ):
+            print(f"checkpoint {source}: line {last:,}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="log-agent-ingest", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="command", required=True)
+
+    d = sub.add_parser("download", help="download and extract HDFS_v1")
+    d.add_argument("--url", default=dl.HDFS_V1_URL)
+    d.set_defaults(func=cmd_download)
+
+    sub.add_parser("init-db", help="create the ingestion tables").set_defaults(func=cmd_init_db)
+
+    b = sub.add_parser("batch", help="load a log file in batches")
+    b.add_argument("--file", type=Path, default=DEFAULT_LOG)
+    b.add_argument("--source", help="idempotency key prefix (default: the file name)")
+    b.add_argument("--batch-size", type=int, default=20_000)
+    b.add_argument("--max-lines", type=int, help="stop after this line number")
+    b.set_defaults(func=cmd_batch)
+
+    lab = sub.add_parser("labels", help="load anomaly_label.csv")
+    lab.add_argument("--file", type=Path, default=DEFAULT_LABELS)
+    lab.set_defaults(func=cmd_labels)
+
+    pr = sub.add_parser("produce", help="replay a log file into Redpanda")
+    pr.add_argument("--file", type=Path, default=DEFAULT_LOG)
+    pr.add_argument("--source", help="must match the batch loader's source (default: file name)")
+    pr.add_argument("--topic")
+    pr.add_argument("--start-after", type=int, default=0, help="skip lines up to this number")
+    pr.add_argument("--max-lines", type=int, help="stop after this line number")
+    pr.add_argument("--rate", type=float, default=0.0, help="lines per second, 0 = no limit")
+    pr.set_defaults(func=cmd_produce)
+
+    c = sub.add_parser("consume", help="load messages from Redpanda into PostgreSQL")
+    c.add_argument("--topic")
+    c.add_argument("--group", default="log-agent-ingest")
+    c.add_argument("--batch-size", type=int, default=5_000)
+    c.add_argument(
+        "--idle-seconds", type=float, default=0.0, help="stop after this long with no messages"
+    )
+    c.set_defaults(func=cmd_consume)
+
+    sub.add_parser("status", help="row counts and checkpoints").set_defaults(func=cmd_status)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args, load_settings())
+
+
+if __name__ == "__main__":
+    sys.exit(main())
