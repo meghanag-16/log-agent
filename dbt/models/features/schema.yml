@@ -1,0 +1,33 @@
+version: 2
+
+models:
+  - name: block_event_counts
+    description: Per-block template counts (the event-count vectors), one row per block and template.
+    columns:
+      - name: block_id
+        data_tests: [not_null]
+      - name: template_id
+        data_tests: [not_null]
+      - name: n_events
+        data_tests: [not_null]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [block_id, template_id]
+  - name: block_splits
+    description: Saved train/test split for every labelled block (chronological and random).
+    columns:
+      - name: block_id
+        data_tests: [unique, not_null]
+      - name: is_anomaly
+        data_tests: [not_null]
+      - name: split_time
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["train", "test"]
+      - name: split_random
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["train", "test"]

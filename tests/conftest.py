@@ -44,3 +44,43 @@ def ingest_schema(settings):
     finally:
         conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
         conn.close()
+
+
+def _block_lines(sample: list[str], block: str) -> list[str]:
+    """Message bodies of the sample lines that name only this block."""
+    out = []
+    for line in sample:
+        if block in line and line.count("blk_") == 1:
+            out.append(line.split(" ", 3)[3])  # drop date, time and pid
+    return out
+
+
+@pytest.fixture
+def synthetic_hdfs(tmp_path, fixtures_dir):
+    """A larger HDFS-style log built from the sample file: 200 blocks in time order, every
+    fifth one anomalous, so both splits get normal and anomalous blocks in train and test.
+
+    Returns (log path, label csv path, number of blocks, number of anomalies).
+    """
+    sample = (fixtures_dir / "hdfs_sample.log").read_text(encoding="utf-8").splitlines()
+    normal = _block_lines(sample, "blk_1111111111111111111")
+    anomaly = _block_lines(sample, "blk_-4444444444444444444")
+    lines, labels = [], ["BlockId,Label"]
+    second = 0
+    n_blocks, n_anomalies = 200, 0
+    for i in range(n_blocks):
+        is_anomaly = i % 5 == 4
+        n_anomalies += is_anomaly
+        old = "blk_-4444444444444444444" if is_anomaly else "blk_1111111111111111111"
+        new = f"blk_{9_000_000_000 + i}"
+        for body in anomaly if is_anomaly else normal:
+            hh, rest = divmod(second, 3600)
+            mm, ss = divmod(rest, 60)
+            lines.append(f"081110 {hh:02d}{mm:02d}{ss:02d} 100 {body.replace(old, new)}")
+            second += 1
+        labels.append(f"{new},{'Anomaly' if is_anomaly else 'Normal'}")
+    log_path = tmp_path / "synthetic.log"
+    label_path = tmp_path / "synthetic_labels.csv"
+    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    label_path.write_text("\n".join(labels) + "\n", encoding="utf-8")
+    return log_path, label_path, n_blocks, n_anomalies

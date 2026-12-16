@@ -21,6 +21,8 @@ class Settings:
     redpanda_admin_url: str
     raw_schema: str = "raw"
     stream_topic: str = "hdfs-logs"
+    dbt_schema: str = "analytics"
+    detection_schema: str = "detection"
 
 
 def load_settings() -> Settings:
@@ -43,4 +45,6 @@ def load_settings() -> Settings:
         redpanda_admin_url=os.getenv("REDPANDA_ADMIN_URL", "http://localhost:19644").rstrip("/"),
         raw_schema=os.getenv("RAW_SCHEMA", "raw"),
         stream_topic=os.getenv("STREAM_TOPIC", "hdfs-logs"),
+        dbt_schema=os.getenv("DBT_SCHEMA", "analytics"),
+        detection_schema=os.getenv("DETECTION_SCHEMA", "detection"),
     )

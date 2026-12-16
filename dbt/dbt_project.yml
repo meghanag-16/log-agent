@@ -5,6 +5,7 @@ profile: log_agent
 
 model-paths: ["models"]
 test-paths: ["tests"]
+macro-paths: ["macros"]
 target-path: "target"
 clean-targets: ["target", "dbt_packages"]
 
@@ -17,10 +18,14 @@ vars:
   # A partial load (--max-lines) leaves some labelled blocks without log lines.
   # Run with --vars '{label_coverage_severity: warn}' to report that as a warning only.
   label_coverage_severity: error
+  # Share of labelled blocks that goes to the training set in both saved splits.
+  detection_train_fraction: 0.8
 
 models:
   log_agent:
     base:
       +materialized: view
     marts:
+      +materialized: table
+    features:
       +materialized: table
