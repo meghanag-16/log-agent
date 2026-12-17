@@ -23,6 +23,7 @@ class Settings:
     stream_topic: str = "hdfs-logs"
     dbt_schema: str = "analytics"
     detection_schema: str = "detection"
+    diff_schema: str = "deploy_diff"
 
 
 def load_settings() -> Settings:
@@ -47,4 +48,5 @@ def load_settings() -> Settings:
         stream_topic=os.getenv("STREAM_TOPIC", "hdfs-logs"),
         dbt_schema=os.getenv("DBT_SCHEMA", "analytics"),
         detection_schema=os.getenv("DETECTION_SCHEMA", "detection"),
+        diff_schema=os.getenv("DIFF_SCHEMA", "deploy_diff"),
     )

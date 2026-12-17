@@ -101,3 +101,16 @@ def test_only_one_ingest_at_a_time(settings):
     with db.connect(settings.database_url) as a, db.connect(settings.database_url) as b:
         assert db.try_ingest_lock(a)
         assert not db.try_ingest_lock(b)
+
+
+def test_time_and_template_indexes_exist(ingest_schema):
+    conn, schema = ingest_schema
+    names = {
+        r[0]
+        for r in conn.execute(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = %s AND tablename = 'raw_logs'",
+            (schema,),
+        )
+    }
+    assert {"raw_logs_ts_idx", "raw_logs_template_id_idx"} <= names
+    db.create_tables(conn, schema)  # running the setup again must not fail

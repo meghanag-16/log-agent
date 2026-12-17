@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS {schema}.raw_logs (
     PRIMARY KEY (source, line_no)
 );
 
+-- Time-range and per-template lookups (deploy-diff windows, the agent's template and
+-- example-line tools) would otherwise scan all ~11M rows. On a database that already
+-- holds the full load, the first command that runs this setup builds both indexes once.
+CREATE INDEX IF NOT EXISTS raw_logs_ts_idx ON {schema}.raw_logs (ts);
+CREATE INDEX IF NOT EXISTS raw_logs_template_id_idx ON {schema}.raw_logs (template_id);
+
 -- A line can name more than one HDFS block, so blocks are kept in their own table.
 CREATE TABLE IF NOT EXISTS {schema}.log_line_blocks (
     source   text   NOT NULL,

@@ -22,6 +22,7 @@ dependencies = [
 log-agent-check = "log_agent.checks:main"
 log-agent-ingest = "log_agent.ingestion.cli:main"
 log-agent-detect = "log_agent.detection.cli:main"
+log-agent-diff = "log_agent.deploy_diff.cli:main"
 
 [dependency-groups]
 dev = [

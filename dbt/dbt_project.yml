@@ -20,6 +20,9 @@ vars:
   label_coverage_severity: error
   # Share of labelled blocks that goes to the training set in both saved splits.
   detection_train_fraction: 0.8
+  # Deploy-diff: a template whose text matches this pattern (case-insensitive) counts as an
+  # error even when it is logged at INFO, which is how HDFS_v1 logs most of its failures.
+  error_template_pattern: "exception|error|fail|timed out|timeout|interrupt|refused|corrupt"
 
 models:
   log_agent:
@@ -28,4 +31,6 @@ models:
     marts:
       +materialized: table
     features:
+      +materialized: table
+    deploy_diff:
       +materialized: table

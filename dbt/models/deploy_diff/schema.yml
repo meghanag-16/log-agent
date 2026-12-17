@@ -1,0 +1,37 @@
+version: 2
+
+models:
+  - name: template_minute_counts
+    description: Log lines per template per minute, the input of every deploy-diff window.
+    columns:
+      - name: minute
+        data_tests: [not_null]
+      - name: template_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('template_error_flags')
+                field: template_id
+      - name: n_lines
+        data_tests: [not_null]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [minute, template_id]
+  - name: template_error_flags
+    description: Every template with whether the deploy-diff treats it as an error, and why.
+    columns:
+      - name: template_id
+        data_tests: [unique, not_null]
+      - name: is_error
+        data_tests: [not_null]
+  - name: minute_totals
+    description: Lines and error lines for every minute of the log, gaps filled with 0.
+    columns:
+      - name: minute
+        data_tests: [unique, not_null]
+      - name: n_lines
+        data_tests: [not_null]
+      - name: n_error_lines
+        data_tests: [not_null]
