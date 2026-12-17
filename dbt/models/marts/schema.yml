@@ -15,3 +15,8 @@ models:
     columns:
       - name: template_id
         data_tests: [unique, not_null]
+  - name: line_params
+    description: >
+      Parameters of every log line derived from its final Drain3 template (unmasked,
+      operators only; the agent never reads it). params_changed marks lines whose stored
+      params lag the final template.

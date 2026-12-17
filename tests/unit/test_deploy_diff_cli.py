@@ -20,6 +20,12 @@ def test_run_defaults():
     assert args.at == datetime(2008, 11, 10, 21, 0)
     assert (args.before, args.after, args.spike_ratio, args.min_count) == (60, 60, 3.0, 10)
     assert args.all_templates is False and args.no_save is False
+    assert args.no_explain is False
+
+
+def test_run_can_skip_the_model():
+    args = build_parser().parse_args(["run", "--suggested", "1", "--no-explain"])
+    assert args.no_explain is True
 
 
 def test_parse_time_accepts_iso_forms():

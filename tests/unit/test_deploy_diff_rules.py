@@ -4,11 +4,9 @@ import pytest
 
 from log_agent.deploy_diff.suggest import Candidate, pick_spaced
 from log_agent.deploy_diff.windows import (
-    DiffResult,
     TemplateWindowCount,
     WindowSpec,
     classify,
-    summarize,
     truncate_to_minute,
 )
 
@@ -87,20 +85,6 @@ def test_window_bounds_and_whole_minutes():
         WindowSpec(datetime(2008, 11, 10, 21, 0, 45))
     with pytest.raises(ValueError):
         WindowSpec(w.at, 0, 60)
-
-
-def test_summary_counts_error_templates_only():
-    rows = [row(1, 1000, 1000, is_error=False), row(2, 0, 5), row(3, 0, 4, is_error=False)]
-    result = DiffResult(WindowSpec(START), 1000, 1009, 0, 5, classify(rows, START), 3.0, 10)
-    text = summarize(result)
-    assert "1 new error template appeared (1 never seen before)" in text
-    assert "0.00% to 0.50%" in text
-    assert text.startswith("After the simulated deploy at 2008-11-10 20:00")
-
-
-def test_summary_when_nothing_changed():
-    result = DiffResult(WindowSpec(START), 10, 10, 0, 0, [], 3.0, 10)
-    assert "no error templates appeared, vanished or spiked" in summarize(result)
 
 
 def cand(minute, eb, ea, lines=1000):

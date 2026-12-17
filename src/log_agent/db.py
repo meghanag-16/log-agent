@@ -86,6 +86,18 @@ def connect(database_url: str) -> psycopg.Connection:
     return psycopg.connect(database_url, connect_timeout=10, autocommit=True)
 
 
+def connect_readonly(database_url: str) -> psycopg.Connection:
+    """A connection whose transactions are all read-only: any INSERT, UPDATE, DELETE or
+    DDL fails with "cannot execute ... in a read-only transaction". Used by the MCP tools,
+    so the agent cannot change data even if a tool had a bug."""
+    return psycopg.connect(
+        database_url,
+        connect_timeout=10,
+        autocommit=True,
+        options="-c default_transaction_read_only=on",
+    )
+
+
 def create_tables(conn: psycopg.Connection, schema: str) -> None:
     with conn.transaction():
         conn.execute(sql.SQL(_DDL).format(schema=sql.Identifier(schema)))

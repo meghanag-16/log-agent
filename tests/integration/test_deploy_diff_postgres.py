@@ -15,7 +15,7 @@ from psycopg import sql
 
 from log_agent.deploy_diff import store
 from log_agent.deploy_diff.suggest import suggest
-from log_agent.deploy_diff.windows import WindowSpec, data_range, run_diff, summarize
+from log_agent.deploy_diff.windows import WindowSpec, data_range, run_diff
 
 pytestmark = pytest.mark.integration
 
@@ -88,7 +88,7 @@ def test_diff_finds_new_vanished_and_spiking_templates(diff_schemas):
     assert data_range(conn, tables) == (T0, T0 + timedelta(minutes=119))
 
     store.create_tables(conn, saved)
-    diff_id = store.save_diff(conn, saved, result, summarize(result))
+    diff_id = store.save_diff(conn, saved, result)
     n = conn.execute(
         sql.SQL("SELECT count(*) FROM {}.diff_templates WHERE diff_id = %s").format(
             sql.Identifier(saved)

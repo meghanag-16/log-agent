@@ -27,16 +27,23 @@ def embed(host: str, model: str, texts: list[str], timeout: float = 120.0) -> li
     return data["embeddings"]
 
 
-def generate_json(host: str, model: str, prompt: str, timeout: float = 300.0) -> dict[str, Any]:
+def generate_json(
+    host: str,
+    model: str,
+    prompt: str,
+    timeout: float = 300.0,
+    schema: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Ask the model for a JSON object and return it parsed.
 
-    think=False turns off the reasoning trace on models that have one (such as qwen3),
-    so the response holds only the JSON.
+    With a JSON schema, Ollama constrains the output to that schema (structured outputs);
+    without one it only forces valid JSON. think=False turns off the reasoning trace on
+    models that have one (such as qwen3), so the response holds only the JSON.
     """
     payload = {
         "model": model,
         "prompt": prompt,
-        "format": "json",
+        "format": schema if schema is not None else "json",
         "stream": False,
         "think": False,
         "options": {"temperature": 0},

@@ -24,6 +24,7 @@ class Settings:
     dbt_schema: str = "analytics"
     detection_schema: str = "detection"
     diff_schema: str = "deploy_diff"
+    agent_schema: str = "agent"
 
 
 def load_settings() -> Settings:
@@ -49,4 +50,5 @@ def load_settings() -> Settings:
         dbt_schema=os.getenv("DBT_SCHEMA", "analytics"),
         detection_schema=os.getenv("DETECTION_SCHEMA", "detection"),
         diff_schema=os.getenv("DIFF_SCHEMA", "deploy_diff"),
+        agent_schema=os.getenv("AGENT_SCHEMA", "agent"),
     )

@@ -208,33 +208,3 @@ def run_diff(
         spike_ratio=spike_ratio,
         min_count=min_count,
     )
-
-
-def summarize(result: DiffResult, label: str = "simulated deploy") -> str:
-    """One plain-English sentence built from the counts (no language model involved)."""
-    w = result.window
-    errors = result.selected(errors_only=True)
-    n_new = sum(c.change == "new" for c in errors)
-    n_never = sum(c.change == "new" and not c.seen_earlier for c in errors)
-    n_spike = sum(c.change == "spike" for c in errors)
-    n_gone = sum(c.change == "vanished" for c in errors)
-    head = (
-        f"After the {label} at {w.at:%Y-%m-%d %H:%M} "
-        f"({w.before_minutes} min before vs {w.after_minutes} min after), "
-    )
-    if not errors:
-        body = "no error templates appeared, vanished or spiked"
-    else:
-        parts = []
-        if n_new:
-            never = f" ({n_never} never seen before)" if n_never else ""
-            parts.append(f"{n_new} new error template{'s' * (n_new != 1)} appeared{never}")
-        if n_spike:
-            parts.append(f"{n_spike} spiked")
-        if n_gone:
-            parts.append(f"{n_gone} vanished")
-        body = ", ".join(parts)
-    return (
-        f"{head}{body}. Error lines went from {result.error_share_before:.2%} to "
-        f"{result.error_share_after:.2%} of all lines."
-    )

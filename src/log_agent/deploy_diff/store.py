@@ -2,8 +2,9 @@
 
 diff_runs holds one row per diff with its windows, thresholds and totals, and
 diff_templates holds every template that changed in it (errors and non-errors, so a
-reader can filter either way). Later features (the agent, the API and the dashboard)
-explain and show a diff by its diff_id.
+reader can filter either way). The plain-English summary comes from the agent's
+explanation of the diff (set_summary); it stays NULL when the model was not reachable.
+Later features (the API and the dashboard) show a diff by its diff_id.
 """
 
 from __future__ import annotations
@@ -32,8 +33,11 @@ CREATE TABLE IF NOT EXISTS {schema}.diff_runs (
     lines_after        bigint           NOT NULL,
     error_lines_before bigint           NOT NULL,
     error_lines_after  bigint           NOT NULL,
-    summary            text             NOT NULL
+    summary            text  -- written by the agent (LLM); NULL until the diff is explained
 );
+
+-- Databases created before the summary came from the agent had it as NOT NULL.
+ALTER TABLE {schema}.diff_runs ALTER COLUMN summary DROP NOT NULL;
 
 CREATE TABLE IF NOT EXISTS {schema}.diff_templates (
     diff_id      uuid             NOT NULL REFERENCES {schema}.diff_runs ON DELETE CASCADE,
@@ -61,7 +65,7 @@ def save_diff(
     conn: psycopg.Connection,
     schema: str,
     result: DiffResult,
-    summary: str,
+    summary: str | None = None,
     time_source: str = "typed",
     label: str = "simulated deploy",
 ) -> uuid.UUID:
@@ -97,3 +101,12 @@ def save_diff(
             ],
         )  # fmt: skip
     return diff_id
+
+
+def set_summary(conn: psycopg.Connection, schema: str, diff_id: uuid.UUID, summary: str) -> None:
+    conn.execute(
+        sql.SQL("UPDATE {}.diff_runs SET summary = %s WHERE diff_id = %s").format(
+            sql.Identifier(schema)
+        ),
+        (summary, diff_id),
+    )

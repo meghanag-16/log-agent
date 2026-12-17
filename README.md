@@ -15,7 +15,7 @@ HDFS_v1 dataset (11,175,629 lines).
 | Data-quality checks as dbt tests | built |
 | Anomaly detection: Isolation Forest baseline and random forest on per-block event-count vectors, scored against the HDFS labels | built |
 | Deploy-diff: new, vanished and spiking error templates between two time windows, with suggested deploy times | built |
-| Local LLM explanations (Ollama) with retrieval over hand-written runbooks, read-only MCP tools | planned |
+| Local LLM explanations (Ollama) with retrieval over hand-written runbooks in pgvector, through read-only MCP tools, for anomalous blocks and deploy-diffs | built |
 | Guardrails, FastAPI service, Streamlit dashboard, evals in CI | planned |
 
 ## What makes it different
@@ -45,6 +45,26 @@ HDFS_v1 dataset (11,175,629 lines).
   rule in a dbt variable flags 21 of the 27 error templates that the level alone misses.
 - HDFS_v1 has no deploy events, so the tool suggests candidate deploy times itself: the
   minutes where the share of error lines rises most, found with SQL window frames.
+- The agent never touches the database directly. It calls seven MCP tools (anomaly,
+  block sequence, template, run or read a deploy-diff, runbook search), and every tool
+  opens a connection with default_transaction_read_only=on, so a write fails even if a
+  tool had a bug. The same server runs on its own over stdio for any MCP client.
+- The agent's flow is a fixed LangGraph graph (collect facts, retrieve runbooks, mask,
+  generate, validate) instead of letting a 1.7B model choose tools, so the same input
+  gives the same tool calls and the CPU cost stays predictable.
+- Answers are forced into one shape twice: the Pydantic schema is sent to Ollama as a
+  JSON schema (structured outputs), and the reply is validated by the same Pydantic model
+  (summary, likely cause, suggested next step).
+- Presidio masks every log template and log line separately before a prompt is built.
+  Masking the whole prompt was tried first: spaCy's small model then tagged words of the
+  prompt itself (for example "Templates") as person names.
+- The agent is not shown the HDFS label of a block, so an explanation has to come from
+  the block's log lines, and later evals of the explanations are not leaked the answer.
+- Runbooks are re-embedded only when their text or the embedding model changes (a hash
+  per section), and every section is retrieved on its own, so the prompt gets the "Log
+  signs" or "Next steps" part that fits instead of whole documents.
+- Deploy-diff summaries are written by the local model from the diff and the retrieved
+  runbooks; a diff is still saved when the model is down, and can be explained later.
 - Each batch is one transaction: rows, block links, templates, the Drain3 parser state
   and the resume checkpoint are committed together, so template IDs stay stable across
   restarts and a crash never leaves a half-written batch.
@@ -58,7 +78,7 @@ Ingestion of the full HDFS_v1 dataset:
 | Lines ingested | 11,175,629 of 11,175,629 |
 | dbt data-quality tests | all passing |
 | Masked lines still containing an IP, email or block ID | 0 |
-| Lines whose stored params lag their final template | 27,776 (0.25%), see Limitations |
+| Lines whose stored params lag their final template | 27,776 (0.25%), corrected by the dbt view `line_params` |
 | Re-run of the full load | 0 new rows |
 
 Ingest throughput benchmark (200,000-line sample built from the Loghub HDFS_2k file,
@@ -91,8 +111,8 @@ md5 of the block id), same features and seed.
 | Random forest | chronological | 1.000 | 0.996 | 0.998 | 1,674 | 0 | 6 |
 | Random forest | random | 0.997 | 0.999 | 0.998 | 3,364 | 11 | 4 |
 
-Full `dbt build` (all models, features, splits and deploy-diff tables) on the laptop:
-77 s, with all 55 data-quality tests passing.
+Full `dbt build` (all models, features, splits, deploy-diff tables and the params view)
+on the laptop: 94 s, with all 57 data-quality tests passing.
 
 Deploy-diff on the full HDFS_v1 dataset (log covers 2008-11-09 20:35 to 2008-11-11 11:16,
 2,322 minutes, 47 templates of which 27 count as errors). Suggested deploy times, 60
@@ -123,6 +143,32 @@ The ts and template_id indexes on the raw log table take 80 MB and 69 MB on the 
 and build in 9.5 s on an existing load. Loading 1,000,000 lines ran at 20,500 to 25,000
 lines per second with the indexes and 22,600 to 22,900 without, so the difference is
 within run-to-run noise.
+
+Agent on the full HDFS_v1 dataset, on the laptop (Ollama in Docker on the CPU,
+qwen3:1.7b for answers, qwen3-embedding:0.6b for retrieval, 8 runbooks in 31 sections).
+
+Runbook retrieval on 24 labelled queries (evals/runbook_retrieval.csv), runbook level:
+
+| Measure | Value |
+|---|---|
+| hit@1 (right runbook ranked first) | 0.75 |
+| hit@3 | 0.96 |
+| Mean reciprocal rank | 0.84 |
+
+Ablation: adding one plain-English sentence to two runbooks about the lines that were
+missed ("PacketResponder ... Interrupted", "Starting thread to transfer block") moved
+hit@3 from 0.92 to 0.96 and MRR from 0.83 to 0.84; hit@1 stayed at 0.75.
+
+Time per explanation, end to end (MCP tool calls, retrieval, Presidio, model call,
+validation), single runs:
+
+| Explanation | Time |
+|---|---|
+| Top 3 flagged test blocks (random forest) | 51.8 s, 19.1 s, 27.8 s |
+| Deploy-diff at the top suggested time | 26.3 s |
+
+The first explanation includes loading the model into memory. All four answers passed
+the schema check. Their quality has not been scored yet.
 
 ## Run it
 
@@ -179,6 +225,35 @@ Options for `run`: `--spike-ratio` (default 3: share of all lines grows at least
 `--no-save`. Diffs are stored in schema `deploy_diff` (`diff_runs`, `diff_templates`).
 The error keyword pattern is the dbt variable `error_template_pattern`.
 
+Explanations with the local model (needs both Ollama models, the dbt build, a detection
+run and, for `diff`, a saved diff):
+
+```
+uv run --env-file .env log-agent-explain index                  # embed runbooks/ into pgvector
+uv run --env-file .env log-agent-explain eval                   # retrieval hit@1, hit@3, MRR
+uv run --env-file .env log-agent-explain search "PendingReplicationMonitor timed out block"
+uv run --env-file .env log-agent-explain top --n 3              # explain the top flagged test blocks
+uv run --env-file .env log-agent-explain anomaly <block_id>
+uv run --env-file .env log-agent-explain diff <diff_id>         # explain a saved diff, store its summary
+uv run --env-file .env log-agent-explain list                   # saved explanations
+```
+
+`log-agent-diff run` asks the model for the diff summary automatically (add `--no-explain`
+to skip it). Add `--stdio` to any agent command to run the MCP server as a subprocess
+instead of in-process. Explanations are stored in schema `agent` (`explanations`, next to
+`runbook_chunks`). The MCP server on its own, for any MCP client:
+
+```
+uv run --env-file .env log-agent-mcp
+```
+
+Parameters derived from the final templates (dbt view `line_params`, unmasked values,
+for operators only) and the number of lines whose stored parameters lag them:
+
+```
+docker compose exec postgres psql -U logagent -d logagent -c "select count(*) from analytics.line_params where params_changed"
+```
+
 Simulated stream, in two terminals:
 
 ```
@@ -193,7 +268,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run pytest                                    # unit tests, no services needed
 uv run --env-file .env pytest -m integration     # Postgres, Ollama and Redpanda
-uv run --env-file .env pytest -m e2e             # ingest -> dbt -> detection and deploy-diff, retrieval -> LLM
+uv run --env-file .env pytest -m e2e             # ingest -> dbt -> detection, deploy-diff and the agent
 ```
 
 GitHub Actions runs lint and unit tests, then starts the same docker compose stack and
@@ -203,8 +278,8 @@ runs the integration and end-to-end tests.
 
 - Stored parameters follow the template as it was when the line was parsed. Drain3 can
   make a template more general later, so 0.25% of lines hold parameters for an older
-  template version. Template IDs, block sequences and detection features are not
-  affected. Planned fix: derive parameters from the final template in a dbt view.
+  template version. The dbt view `line_params` derives them from the final template on
+  demand; code that needs parameters should read the view, not `raw_logs.params`.
 - HDFS_v1 has no time zone, so timestamps are stored as written, without a zone.
 - Ingestion runs one process at a time (an advisory lock enforces it), because all
   ingestion shares one Drain3 state.
@@ -230,3 +305,15 @@ runs the integration and end-to-end tests.
   systems may need a different list.
 - Shares can be skewed by one very large template: at the top suggested time a single
   error template is about 70% of all lines, which lowers every other template's share.
+- The runbooks are general HDFS guidance written for this project, not an operator's
+  real runbooks, and they cover eight failure types. Anything outside them gets an
+  answer from the model's own knowledge, which a 1.7B model may get wrong.
+- The quality of the explanations is not measured yet. An answer that fails the schema
+  stops with an error; there is no retry or template fallback yet.
+- A 1.7B model on a CPU takes tens of seconds per explanation, and every deploy-diff run
+  waits for one unless `--no-explain` is used.
+- Presidio uses spaCy's small English model, which tagged log words as person names
+  on HDFS_v1 ("BlockInfo", "java.nio.channels", "Broken" in "Broken pipe"). A person
+  name is therefore only masked when it is at least two words and does not look like
+  code, so a lone first name in a log line would reach the model unmasked. Emails, IPs,
+  UUIDs and block IDs are masked by regex and are not affected.

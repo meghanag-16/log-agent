@@ -1,3 +1,6 @@
+import hashlib
+import math
+import re
 import uuid
 from pathlib import Path
 
@@ -9,6 +12,7 @@ from log_agent import db
 from log_agent.config import load_settings
 
 FIXTURES = Path(__file__).parent / "fixtures"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(scope="session")
@@ -84,3 +88,30 @@ def synthetic_hdfs(tmp_path, fixtures_dir):
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     label_path.write_text("\n".join(labels) + "\n", encoding="utf-8")
     return log_path, label_path, n_blocks, n_anomalies
+
+
+def hash_embed(texts: list[str], dim: int = 256) -> list[list[float]]:
+    """Deterministic stand-in for the Ollama embedding model: a normalised bag of words
+    hashed into dim buckets. Texts that share words get close vectors, which is enough
+    to test storage and search without a model."""
+    out = []
+    for text in texts:
+        # Drop the query instruction: in a bag of words its many words would outweigh
+        # the short query (a real embedding model is trained to handle it).
+        text = text.split("Query: ", 1)[-1]
+        v = [0.0] * dim
+        for word in re.findall(r"[a-z]+", text.lower()):
+            v[int(hashlib.md5(word.encode()).hexdigest(), 16) % dim] += 1.0
+        norm = math.sqrt(sum(x * x for x in v)) or 1.0
+        out.append([x / norm for x in v])
+    return out
+
+
+@pytest.fixture
+def fake_embed():
+    return hash_embed
+
+
+@pytest.fixture
+def runbooks_dir() -> Path:
+    return ROOT / "runbooks"

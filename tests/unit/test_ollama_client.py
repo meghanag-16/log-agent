@@ -34,3 +34,16 @@ def test_embed_returns_vectors(monkeypatch):
 
     monkeypatch.setattr(ollama_client.urllib.request, "urlopen", fake_urlopen)
     assert ollama_client.embed("http://h:1", "e", ["a", "b"]) == [[0.1, 0.2], [0.3, 0.4]]
+
+
+def test_generate_json_passes_a_schema_as_format(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(req, timeout):
+        seen["body"] = json.loads(req.data)
+        return FakeResponse(json.dumps({"response": '{"a": "b"}'}).encode())
+
+    monkeypatch.setattr(ollama_client.urllib.request, "urlopen", fake_urlopen)
+    schema = {"type": "object", "properties": {"a": {"type": "string"}}}
+    assert ollama_client.generate_json("http://h:1", "m", "hi", schema=schema) == {"a": "b"}
+    assert seen["body"]["format"] == schema

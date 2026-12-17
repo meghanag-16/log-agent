@@ -10,6 +10,11 @@ Commands
 HDFS_v1 has no deploy events, so every deploy time is a simulated deploy: either typed
 (--at) or taken from the suggest list (--suggested N). Run `dbt build` first: the diff
 reads the dbt tables template_minute_counts, template_error_flags and minute_totals.
+
+`run` then asks the agent (local LLM, with runbook retrieval) for a plain-English
+summary, likely cause and next step, and stores the summary with the diff. If the model
+is not reachable the diff is still saved, without a summary; explain it later with
+`log-agent-explain diff <diff_id>`. Use --no-explain to skip the model call.
 """
 
 from __future__ import annotations
@@ -31,11 +36,11 @@ from log_agent.deploy_diff.windows import (
     WindowSpec,
     data_range,
     run_diff,
-    summarize,
     truncate_to_minute,
 )
 
 SYMBOL = {"new": "+", "spike": "^", "vanished": "-"}
+NO_SUMMARY = "(no summary yet)"
 
 
 def parse_time(text: str) -> datetime:
@@ -148,18 +153,47 @@ def cmd_run(args, s: Settings) -> int:
         except ValueError as exc:
             print(exc)
             return 1
-        summary = summarize(result)
         diff_id = None
         if not args.no_save:
             store.create_tables(conn, s.diff_schema)
-            diff_id = store.save_diff(conn, s.diff_schema, result, summary, time_source)
-    print(f"simulated deploy at {at:%Y-%m-%d %H:%M} ({time_source})")
-    print("\n".join(format_result(result, errors_only=not args.all_templates)))
-    print()
-    print(summary)
-    if diff_id:
-        print(f"saved as diff {diff_id}")
+            diff_id = store.save_diff(conn, s.diff_schema, result, None, time_source)
+        print(f"simulated deploy at {at:%Y-%m-%d %H:%M} ({time_source})")
+        print("\n".join(format_result(result, errors_only=not args.all_templates)))
+        print()
+        if diff_id:
+            print(f"saved as diff {diff_id}")
+        if not args.no_explain:
+            explain_run(conn, s, diff_id, window, args)
     return 0
+
+
+def explain_run(conn, s: Settings, diff_id, window: WindowSpec, args) -> None:
+    """Ask the agent for the summary. A failure never loses the saved diff."""
+    # Imported here so the diff commands do not load LangGraph, MCP and Presidio
+    # when --no-explain is used.
+    from log_agent.agent import service
+    from log_agent.agent.graph import LogAgent
+
+    print("asking the local model for a summary (this can take a minute on a CPU)...")
+    spec = None
+    if diff_id is None:
+        spec = {
+            "at": f"{window.at:%Y-%m-%d %H:%M}",
+            "before_minutes": window.before_minutes,
+            "after_minutes": window.after_minutes,
+            "spike_ratio": args.spike_ratio,
+            "min_count": args.min_count,
+        }
+    try:
+        result, eid = service.explain_diff(
+            conn if diff_id else None, s, LogAgent(s), diff_id=diff_id, window=spec
+        )
+    except Exception as exc:  # the diff itself is already saved and printed
+        print(f"no summary: {type(exc).__name__}: {exc}")
+        if diff_id:
+            print(f"explain it later with: log-agent-explain diff {diff_id}")
+        return
+    print("\n".join(service.format_result(result, eid)))
 
 
 def cmd_runs(args, s: Settings) -> int:
@@ -177,7 +211,7 @@ def cmd_runs(args, s: Settings) -> int:
         return 0
     for diff_id, at, source, before, after, summary in rows:
         print(f"{diff_id}  {at:%Y-%m-%d %H:%M}  {source:<9} {before}/{after} min")
-        print(f"    {summary}")
+        print(f"    {summary or NO_SUMMARY}")
     return 0
 
 
@@ -214,7 +248,7 @@ def cmd_show(args, s: Settings) -> int:
     if not rows:
         print("no changed " + ("" if args.all_templates else "error ") + "templates")
     print()
-    print(summary)
+    print(summary or f"{NO_SUMMARY}; run: log-agent-explain diff {args.diff_id}")
     return 0
 
 
@@ -252,6 +286,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--min-count", type=int, default=10, help="lines after for a spike (10)")
     r.add_argument("--all-templates", action="store_true", help="also show non-error templates")
     r.add_argument("--no-save", action="store_true", help="print only, do not save")
+    r.add_argument(
+        "--no-explain", action="store_true", help="skip the model summary (no Ollama needed)"
+    )
     r.set_defaults(func=cmd_run)
 
     rs = sub.add_parser("runs", help="list saved diffs")

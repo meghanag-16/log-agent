@@ -1,0 +1,221 @@
+"""Command line entry point:  uv run --env-file .env log-agent-explain <command>
+
+Commands
+  index      embed the runbooks folder with Ollama and store it in pgvector
+  search     show the runbook sections closest to a text
+  eval       retrieval hit rate on a labelled set of queries
+  anomaly    explain one flagged block
+  top        explain the N highest-scoring flagged test blocks of the newest run
+  diff       explain a saved deploy-diff and store its summary
+  list       saved explanations
+
+Needs: Ollama with both models, the dbt build, detection results (anomaly, top) and
+saved diffs (diff). The agent reaches the data only through the read-only MCP tools.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+import uuid
+from pathlib import Path
+
+from psycopg import sql
+
+from log_agent import db
+from log_agent.agent import runbooks, service, store
+from log_agent.agent.graph import LogAgent, ToolCallError
+from log_agent.agent.schemas import ExplanationError
+from log_agent.config import Settings, load_settings
+from log_agent.mcp_server import tools
+from log_agent.mcp_server.server import ollama_embedder
+
+DEFAULT_RUNBOOKS = Path("runbooks")
+DEFAULT_EVAL_CASES = Path("evals/runbook_retrieval.csv")
+
+
+def cmd_index(args, s: Settings) -> int:
+    chunks = runbooks.load_runbooks(args.dir)
+    with db.connect(s.database_url) as conn:
+        store.create_tables(conn, s.agent_schema)
+        report = runbooks.index_runbooks(
+            conn, s.agent_schema, chunks, ollama_embedder(s), s.embed_model, force=args.force
+        )
+    print(f"{report.n_chunks} sections in {len(set(c.runbook_id for c in chunks))} runbooks")
+    print(f"embedded:  {', '.join(report.embedded) or '-'}")
+    print(f"unchanged: {', '.join(report.unchanged) or '-'}")
+    if report.removed:
+        print(f"removed:   {', '.join(report.removed)} (file no longer exists)")
+    return 0
+
+
+def cmd_search(args, s: Settings) -> int:
+    with db.connect_readonly(s.database_url) as conn:
+        hits = runbooks.search(
+            conn, s.agent_schema, args.query, ollama_embedder(s), s.embed_model, args.k
+        )
+    for h in hits:
+        print(f"{h.distance:.4f}  {h.runbook_id}  [{h.section}]")
+    return 0
+
+
+def load_eval_cases(path: Path) -> list[tuple[str, str]]:
+    with path.open(encoding="utf-8", newline="") as f:
+        return [(row["query"], row["expected_runbook"]) for row in csv.DictReader(f)]
+
+
+def retrieval_scores(ranked: list[list[str]], expected: list[str]) -> dict[str, float]:
+    """hit@1, hit@3 and mean reciprocal rank over runbook ids ranked per query."""
+    n = len(expected)
+    hit1 = sum(r[:1] == [e] for r, e in zip(ranked, expected, strict=True)) / n
+    hit3 = sum(e in r[:3] for r, e in zip(ranked, expected, strict=True)) / n
+    mrr = sum(
+        1 / (r.index(e) + 1) if e in r else 0.0 for r, e in zip(ranked, expected, strict=True)
+    )
+    return {"hit@1": hit1, "hit@3": hit3, "mrr": mrr / n}
+
+
+def cmd_eval(args, s: Settings) -> int:
+    cases = load_eval_cases(args.cases)
+    embed = ollama_embedder(s)
+    ranked: list[list[str]] = []
+    with db.connect_readonly(s.database_url) as conn:
+        for query, expected in cases:
+            hits = runbooks.search(conn, s.agent_schema, query, embed, s.embed_model, k=12)
+            ids = list(dict.fromkeys(h.runbook_id for h in hits))
+            ranked.append(ids)
+            mark = "ok " if ids[:1] == [expected] else ("top3" if expected in ids[:3] else "MISS")
+            print(f"{mark}  expected {expected:<26} got {', '.join(ids[:3])}")
+    scores = retrieval_scores(ranked, [e for _, e in cases])
+    print(
+        f"\n{len(cases)} queries, {s.embed_model}: hit@1 {scores['hit@1']:.2f}  "
+        f"hit@3 {scores['hit@3']:.2f}  MRR {scores['mrr']:.2f}"
+    )
+    return 0
+
+
+def _agent(args, s: Settings) -> LogAgent:
+    return LogAgent(s, stdio=args.stdio, k=args.k)
+
+
+def cmd_anomaly(args, s: Settings) -> int:
+    agent = _agent(args, s)
+    with db.connect(s.database_url) as conn:
+        result, eid = service.explain_anomaly(
+            None if args.no_save else conn, s, agent, args.block_id, args.run_id
+        )
+    print("\n".join(service.format_result(result, eid)))
+    return 0
+
+
+def cmd_top(args, s: Settings) -> int:
+    with db.connect_readonly(s.database_url) as ro:
+        found = tools.list_anomalies(ro, s.detection_schema, None, args.model, args.n)
+    if not found["blocks"]:
+        print("no flagged test blocks in the newest run")
+        return 0
+    agent = _agent(args, s)
+    with db.connect(s.database_url) as conn:
+        for b in found["blocks"]:
+            result, eid = service.explain_anomaly(
+                None if args.no_save else conn, s, agent, b["block_id"], found["run_id"]
+            )
+            print("\n".join(service.format_result(result, eid)))
+            print()
+    return 0
+
+
+def cmd_diff(args, s: Settings) -> int:
+    agent = _agent(args, s)
+    with db.connect(s.database_url) as conn:
+        result, eid = service.explain_diff(None if args.no_save else conn, s, agent, args.diff_id)
+    print("\n".join(service.format_result(result, eid)))
+    if eid:
+        print(f"summary stored on diff {args.diff_id}")
+    return 0
+
+
+def cmd_list(args, s: Settings) -> int:
+    with db.connect(s.database_url) as conn:
+        store.create_tables(conn, s.agent_schema)
+        where = sql.SQL("WHERE kind = %s") if args.kind else sql.SQL("")
+        params = (args.kind, args.limit) if args.kind else (args.limit,)
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT explanation_id, created_at, kind, target_id, llm_model, latency_ms, "
+                "summary FROM {}.explanations {} ORDER BY created_at DESC LIMIT %s"
+            ).format(sql.Identifier(s.agent_schema), where),
+            params,
+        ).fetchall()
+    if not rows:
+        print("no explanations yet; run: log-agent-explain top")
+        return 0
+    for eid, created, kind, target, model, ms, summary in rows:
+        print(f"{eid}  {created:%Y-%m-%d %H:%M}  {kind:<7} {target}  {model}  {ms / 1000:.1f} s")
+        print(f"    {summary}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="log-agent-explain", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="command", required=True)
+
+    ix = sub.add_parser("index", help="embed and store the runbooks")
+    ix.add_argument("--dir", type=Path, default=DEFAULT_RUNBOOKS)
+    ix.add_argument("--force", action="store_true", help="embed every runbook again")
+    ix.set_defaults(func=cmd_index)
+
+    se = sub.add_parser("search", help="closest runbook sections to a text")
+    se.add_argument("query")
+    se.add_argument("--k", type=int, default=4)
+    se.set_defaults(func=cmd_search)
+
+    ev = sub.add_parser("eval", help="retrieval hit rate on labelled queries")
+    ev.add_argument("--cases", type=Path, default=DEFAULT_EVAL_CASES)
+    ev.set_defaults(func=cmd_eval)
+
+    def add_agent_options(sp):
+        sp.add_argument("--k", type=int, default=4, help="runbook sections in the prompt (4)")
+        sp.add_argument(
+            "--stdio", action="store_true", help="run the MCP server as a subprocess over stdio"
+        )
+        sp.add_argument("--no-save", action="store_true", help="print only, do not store")
+
+    an = sub.add_parser("anomaly", help="explain one flagged block")
+    an.add_argument("block_id")
+    an.add_argument("--run-id", help="detection run (default: newest that flagged the block)")
+    add_agent_options(an)
+    an.set_defaults(func=cmd_anomaly)
+
+    tp = sub.add_parser("top", help="explain the top flagged test blocks of the newest run")
+    tp.add_argument("--n", type=int, default=3)
+    tp.add_argument("--model", default="random_forest")
+    add_agent_options(tp)
+    tp.set_defaults(func=cmd_top)
+
+    df = sub.add_parser("diff", help="explain a saved deploy-diff")
+    df.add_argument("diff_id", type=uuid.UUID)
+    add_agent_options(df)
+    df.set_defaults(func=cmd_diff)
+
+    ls = sub.add_parser("list", help="saved explanations")
+    ls.add_argument("--kind", choices=["anomaly", "diff"])
+    ls.add_argument("--limit", type=int, default=10)
+    ls.set_defaults(func=cmd_list)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args, load_settings())
+    except (ToolCallError, ExplanationError, tools.NotFound, FileNotFoundError) as exc:
+        print(f"error: {exc}")
+    except (RuntimeError, OSError) as exc:  # Ollama down, tables missing, ...
+        print(f"error: {type(exc).__name__}: {exc}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,6 @@
 import pytest
 
-from log_agent.masking.presidio_masker import mask_for_model
+from log_agent.masking.presidio_masker import mask_for_model, mask_for_model_with_count
 
 
 @pytest.mark.parametrize(
@@ -33,3 +33,34 @@ def test_no_network_needed(monkeypatch):
 
     monkeypatch.setattr(socket.socket, "connect", no_network)
     assert "<EMAIL>" in mask_for_model("mail ops@example.net now")
+
+
+def test_count_of_replaced_values():
+    text, n = mask_for_model_with_count("John Smith wrote to ops@example.net from 10.0.0.1")
+    assert n == 3
+    assert "<PERSON>" in text and "<EMAIL>" in text and "<IP>" in text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Measured false positives of spaCy's small model on HDFS_v1 templates.
+        "Unexpected error trying to delete block <BLOCK_ID>. BlockInfo not found in volumeMap.",
+        "PacketResponder <BLOCK_ID> <*> Exception java.net.SocketTimeoutException: <*> millis "
+        "timeout while waiting for channel to be ready for read. ch : "
+        "java.nio.channels.SocketChannel[connected <*> remote=/<IP>:50010]",
+        "PacketResponder <BLOCK_ID> <*> Exception java.io.IOException: Broken pipe",
+    ],
+)
+def test_log_words_are_not_taken_for_names(text):
+    assert mask_for_model_with_count(text) == (text, 0)
+
+
+def test_person_filter_rules():
+    from log_agent.masking.presidio_masker import is_false_person
+
+    assert is_false_person("PERSON", "BlockInfo")
+    assert is_false_person("PERSON", "java.nio.channels")
+    assert is_false_person("PERSON", "Broken")
+    assert not is_false_person("PERSON", "Jane Doe")
+    assert not is_false_person("EMAIL_ADDRESS", "x")

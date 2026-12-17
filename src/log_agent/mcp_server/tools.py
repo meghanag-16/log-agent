@@ -1,0 +1,348 @@
+"""Read-only queries behind the MCP tools.
+
+Every function takes an open connection and returns plain JSON-ready data. Only masked
+text is returned (content_masked and Drain3 templates, which are built from masked
+text), never the raw content or the stored parameters. Detection labels are left out
+on purpose: the agent must explain a block from its log lines, not from the answer.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+import psycopg
+from psycopg import sql
+
+from log_agent.agent import runbooks
+from log_agent.deploy_diff.windows import DiffResult, WindowSpec, run_diff, truncate_to_minute
+
+
+class NotFound(LookupError):
+    """The block, template, diff or run does not exist."""
+
+
+def _iso(value: datetime | None) -> str | None:
+    return None if value is None else value.isoformat(sep=" ")
+
+
+def _error_flags(conn: psycopg.Connection, dbt_schema: str, ids: list[int]) -> dict[int, bool]:
+    """is_error per template from the dbt table, or {} when dbt has not been run."""
+    try:
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT template_id, is_error FROM {}.template_error_flags "
+                "WHERE template_id = ANY(%s)"
+            ).format(sql.Identifier(dbt_schema)),
+            (ids,),
+        ).fetchall()
+    except psycopg.errors.UndefinedTable:
+        return {}
+    return {int(t): bool(e) for t, e in rows}
+
+
+def list_anomalies(
+    conn: psycopg.Connection,
+    detection_schema: str,
+    run_id: str | None = None,
+    model: str = "random_forest",
+    limit: int = 10,
+    test_only: bool = True,
+) -> dict[str, Any]:
+    s = sql.Identifier(detection_schema)
+    try:
+        if run_id is None:
+            row = conn.execute(
+                sql.SQL(
+                    "SELECT run_id FROM {}.model_runs WHERE model = %s "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ).format(s),
+                (model,),
+            ).fetchone()
+            if row is None:
+                raise NotFound(f"no {model} runs; run: log-agent-detect train")
+            run_id = str(row[0])
+        where = sql.SQL("AND split = 'test'") if test_only else sql.SQL("")
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT block_id, score, split FROM {}.anomalies WHERE run_id = %s {} "
+                "ORDER BY score DESC, block_id LIMIT %s"
+            ).format(s, where),
+            (uuid.UUID(str(run_id)), limit),
+        ).fetchall()
+    except psycopg.errors.UndefinedTable as exc:
+        raise NotFound("no detection results; run: log-agent-detect train") from exc
+    return {
+        "run_id": str(run_id),
+        "blocks": [{"block_id": b, "score": float(sc), "split": sp} for b, sc, sp in rows],
+    }
+
+
+def get_anomaly(
+    conn: psycopg.Connection, detection_schema: str, block_id: str, run_id: str | None = None
+) -> dict[str, Any]:
+    """The detection result for a flagged block. Without run_id, the newest random
+    forest run that flagged it is used, then the newest run of any model."""
+    s = sql.Identifier(detection_schema)
+    run_filter = sql.SQL("AND a.run_id = %s") if run_id else sql.SQL("")
+    params: tuple = (block_id, uuid.UUID(str(run_id))) if run_id else (block_id,)
+    try:
+        row = conn.execute(
+            sql.SQL(
+                "SELECT a.run_id, r.model, r.split, a.score, r.threshold, a.split, "
+                "r.precision, r.recall, r.f1, r.created_at "
+                "FROM {s}.anomalies AS a JOIN {s}.model_runs AS r USING (run_id) "
+                "WHERE a.block_id = %s {f} "
+                "ORDER BY (r.model = 'random_forest') DESC, r.created_at DESC LIMIT 1"
+            ).format(s=s, f=run_filter),
+            params,
+        ).fetchone()
+    except psycopg.errors.UndefinedTable as exc:
+        raise NotFound("no detection results; run: log-agent-detect train") from exc
+    if row is None:
+        raise NotFound(f"block {block_id} was not flagged by any stored detection run")
+    rid, model, split_kind, score, threshold, part, p, r, f1, created = row
+    return {
+        "block_id": block_id,
+        "run_id": str(rid),
+        "model": model,
+        "split_kind": split_kind,
+        "block_part": part,
+        "score": float(score),
+        "threshold": float(threshold),
+        "run_test_precision": float(p),
+        "run_test_recall": float(r),
+        "run_test_f1": float(f1),
+        "run_created_at": _iso(created),
+    }
+
+
+def get_block_sequence(
+    conn: psycopg.Connection,
+    raw_schema: str,
+    dbt_schema: str,
+    block_id: str,
+    max_lines: int = 40,
+) -> dict[str, Any]:
+    """All events of one block in log order: a per-template summary and the first
+    max_lines masked lines."""
+    s = sql.Identifier(raw_schema)
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT l.ts, l.level, l.component, l.content_masked, l.template_id, t.template "
+            "FROM {s}.log_line_blocks AS b "
+            "JOIN {s}.raw_logs AS l ON l.source = b.source AND l.line_no = b.line_no "
+            "JOIN {s}.templates AS t ON t.template_id = l.template_id "
+            "WHERE b.block_id = %s ORDER BY l.source, l.line_no"
+        ).format(s=s),
+        (block_id,),
+    ).fetchall()
+    if not rows:
+        raise NotFound(f"block {block_id} has no log lines")
+    flags = _error_flags(conn, dbt_schema, sorted({int(r[4]) for r in rows}))
+    events: dict[int, dict[str, Any]] = {}
+    for _, level, _, _, tid, template in rows:
+        e = events.setdefault(
+            int(tid),
+            {"template_id": int(tid), "template": template, "count": 0, "levels": [],
+             "is_error": flags.get(int(tid))},
+        )  # fmt: skip
+        e["count"] += 1
+        if level and level not in e["levels"]:
+            e["levels"].append(level)
+    return {
+        "block_id": block_id,
+        "n_events": len(rows),
+        "first_ts": _iso(rows[0][0]),
+        "last_ts": _iso(rows[-1][0]),
+        "events": list(events.values()),  # in order of first appearance
+        "template_sequence": [int(r[4]) for r in rows],
+        "lines": [
+            {"ts": _iso(ts), "level": level, "component": comp, "text": text}
+            for ts, level, comp, text, _, _ in rows[:max_lines]
+        ],
+        "lines_truncated": max(0, len(rows) - max_lines),
+    }
+
+
+def get_template(
+    conn: psycopg.Connection,
+    raw_schema: str,
+    dbt_schema: str,
+    template_id: int,
+    examples: int = 3,
+) -> dict[str, Any]:
+    r = sql.Identifier(raw_schema)
+    row = conn.execute(
+        sql.SQL("SELECT template FROM {}.templates WHERE template_id = %s").format(r),
+        (template_id,),
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"template {template_id} does not exist")
+    out: dict[str, Any] = {"template_id": template_id, "template": row[0]}
+    try:
+        stats = conn.execute(
+            sql.SQL(
+                "SELECT n_lines, levels, first_ts, last_ts, is_error, level_is_error, "
+                "text_is_error FROM {}.template_error_flags WHERE template_id = %s"
+            ).format(sql.Identifier(dbt_schema)),
+            (template_id,),
+        ).fetchone()
+    except psycopg.errors.UndefinedTable:
+        stats = None
+    if stats:
+        n, levels, first, last, is_error, by_level, by_text = stats
+        out |= {
+            "n_lines": int(n),
+            "levels": list(levels or []),
+            "first_ts": _iso(first),
+            "last_ts": _iso(last),
+            "is_error": bool(is_error),
+            "error_by_level": bool(by_level),
+            "error_by_keyword": bool(by_text),
+        }
+    out["example_lines"] = [
+        t
+        for (t,) in conn.execute(
+            sql.SQL(
+                "SELECT content_masked FROM {}.raw_logs WHERE template_id = %s "
+                "ORDER BY source, line_no LIMIT %s"
+            ).format(r),
+            (template_id, examples),
+        ).fetchall()
+    ]
+    return out
+
+
+def diff_to_dict(result: DiffResult, errors_only: bool = True) -> dict[str, Any]:
+    w = result.window
+    return {
+        "deploy_at": _iso(w.at),
+        "before_minutes": w.before_minutes,
+        "after_minutes": w.after_minutes,
+        "spike_ratio": result.spike_ratio,
+        "min_count": result.min_count,
+        "lines_before": result.lines_before,
+        "lines_after": result.lines_after,
+        "error_share_before": round(result.error_share_before, 6),
+        "error_share_after": round(result.error_share_after, 6),
+        "changes": [
+            {
+                "template_id": c.template_id,
+                "template": c.template,
+                "change": c.change,
+                "is_error": c.is_error,
+                "n_before": c.n_before,
+                "n_after": c.n_after,
+                "share_ratio": None if c.ratio is None else round(c.ratio, 2),
+                "seen_earlier": c.seen_earlier,
+            }
+            for c in result.selected(errors_only)
+        ],
+        "hidden_non_error_changes": len(result.changes) - len(result.selected(errors_only)),
+    }
+
+
+def run_deploy_diff(
+    conn: psycopg.Connection,
+    dbt_schema: str,
+    at: str,
+    before_minutes: int = 60,
+    after_minutes: int = 60,
+    spike_ratio: float = 3.0,
+    min_count: int = 10,
+    errors_only: bool = True,
+) -> dict[str, Any]:
+    """Compute a diff without saving it (the tool is read-only)."""
+    when = truncate_to_minute(datetime.fromisoformat(at.strip()))
+    result = run_diff(
+        conn, dbt_schema, WindowSpec(when, before_minutes, after_minutes), spike_ratio, min_count
+    )
+    return diff_to_dict(result, errors_only)
+
+
+def get_deploy_diff(
+    conn: psycopg.Connection, diff_schema: str, diff_id: str, errors_only: bool = True
+) -> dict[str, Any]:
+    s = sql.Identifier(diff_schema)
+    try:
+        run = conn.execute(
+            sql.SQL(
+                "SELECT deploy_at, deploy_label, time_source, before_minutes, after_minutes, "
+                "spike_ratio, min_count, lines_before, lines_after, error_lines_before, "
+                "error_lines_after FROM {}.diff_runs WHERE diff_id = %s"
+            ).format(s),
+            (uuid.UUID(str(diff_id)),),
+        ).fetchone()
+    except psycopg.errors.UndefinedTable as exc:
+        raise NotFound("no saved diffs; run: log-agent-diff run --suggested 1") from exc
+    if run is None:
+        raise NotFound(f"diff {diff_id} does not exist")
+    at, label, source, before, after, ratio, min_count, lb, la, eb, ea = run
+    where = sql.SQL("AND is_error") if errors_only else sql.SQL("")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT template_id, template, change, is_error, n_before, n_after, ratio, "
+            "seen_earlier FROM {}.diff_templates WHERE diff_id = %s {} "
+            "ORDER BY array_position(ARRAY['new','spike','vanished'], change), "
+            "is_error DESC, n_after DESC, n_before DESC"
+        ).format(s, where),
+        (uuid.UUID(str(diff_id)),),
+    ).fetchall()
+    n_all = conn.execute(
+        sql.SQL("SELECT count(*) FROM {}.diff_templates WHERE diff_id = %s").format(s),
+        (uuid.UUID(str(diff_id)),),
+    ).fetchone()[0]
+    return {
+        "diff_id": str(diff_id),
+        "deploy_at": _iso(at),
+        "deploy_label": label,
+        "time_source": source,
+        "before_minutes": before,
+        "after_minutes": after,
+        "spike_ratio": ratio,
+        "min_count": min_count,
+        "lines_before": lb,
+        "lines_after": la,
+        "error_share_before": round(eb / lb, 6) if lb else 0.0,
+        "error_share_after": round(ea / la, 6) if la else 0.0,
+        "changes": [
+            {
+                "template_id": t,
+                "template": tpl,
+                "change": ch,
+                "is_error": e,
+                "n_before": nb,
+                "n_after": na,
+                "share_ratio": None if r is None else round(r, 2),
+                "seen_earlier": seen,
+            }
+            for t, tpl, ch, e, nb, na, r, seen in rows
+        ],
+        "hidden_non_error_changes": int(n_all) - len(rows),
+    }
+
+
+def search_runbooks(
+    conn: psycopg.Connection,
+    agent_schema: str,
+    query: str,
+    embed: runbooks.EmbedFn,
+    embed_model: str,
+    k: int = 4,
+) -> dict[str, Any]:
+    hits = runbooks.search(conn, agent_schema, query, embed, embed_model, k)
+    return {
+        "query": query,
+        "hits": [
+            {
+                "runbook_id": h.runbook_id,
+                "title": h.title,
+                "section": h.section,
+                "text": h.body,
+                "distance": round(h.distance, 4),
+            }
+            for h in hits
+        ],
+    }

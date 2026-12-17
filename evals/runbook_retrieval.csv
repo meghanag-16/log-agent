@@ -1,0 +1,25 @@
+query,expected_runbook
+<*>:Got exception while serving <BLOCK_ID> to /<IP>:,serving-block-exception
+<*> Served block <BLOCK_ID> to /<IP> followed by Got exception while serving <BLOCK_ID>,serving-block-exception
+DataNode exception while sending a block to a reader,serving-block-exception
+writeBlock <BLOCK_ID> received exception java.io.IOException: Could not read from stream,write-pipeline-exception
+Exception in receiveBlock for block <BLOCK_ID> java.io.EOFException,write-pipeline-exception
+<*>:Exception writing block <BLOCK_ID> to mirror <*>,write-pipeline-exception
+PacketResponder <*> for block <BLOCK_ID> Interrupted.,write-pipeline-exception
+writeBlock <BLOCK_ID> received exception java.net.SocketTimeoutException: <*> millis timeout while waiting for channel to be ready for read,network-timeout
+writeBlock <BLOCK_ID> received exception java.net.NoRouteToHostException: No route to host,network-timeout
+Exception in receiveBlock for block <BLOCK_ID> java.io.IOException: Connection reset by peer,network-timeout
+<*>:Failed to transfer <BLOCK_ID> to <*> got java.io.IOException: Connection reset by peer,network-timeout
+PendingReplicationMonitor timed out block <BLOCK_ID>,replication-timeout
+BLOCK* ask <*> to replicate <BLOCK_ID> to datanode(s) <*>,replication-timeout
+<*> Starting thread to transfer block <BLOCK_ID> to <*>,replication-timeout
+Unexpected error trying to delete block <BLOCK_ID>. BlockInfo not found in volumeMap.,orphan-or-missing-block
+BLOCK* NameSystem.addStoredBlock: addStoredBlock request received for <BLOCK_ID> on <*> size <*> But it does not belong to any file.,orphan-or-missing-block
+BLOCK* Removing block <BLOCK_ID> from neededReplications as it does not belong to any file.,orphan-or-missing-block
+writeBlock <BLOCK_ID> received exception java.io.IOException: Block <BLOCK_ID> is valid and cannot be written to.,block-state-conflict
+Adding an already existing block <BLOCK_ID>,block-state-conflict
+Changing block file offset of block <BLOCK_ID> from <*> to <*> meta file offset to <*>,block-state-conflict
+Error templates changed after a deploy. 3 new error templates appeared and 1 spiked,error-spike-after-deploy
+error share of all lines jumped after the deploy time,error-spike-after-deploy
+Receiving block <BLOCK_ID> src: /<IP> dest: /<IP> then PacketResponder <*> for block <BLOCK_ID> terminating then Received block <BLOCK_ID> of size <*> from /<IP>,normal-block-lifecycle
+BLOCK* NameSystem.allocateBlock: <*> <BLOCK_ID> and Verification succeeded for <BLOCK_ID>,normal-block-lifecycle

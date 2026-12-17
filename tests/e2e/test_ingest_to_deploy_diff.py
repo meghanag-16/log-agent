@@ -17,7 +17,7 @@ from psycopg import sql
 
 from log_agent.deploy_diff import store
 from log_agent.deploy_diff.suggest import suggest
-from log_agent.deploy_diff.windows import WindowSpec, data_range, run_diff, summarize
+from log_agent.deploy_diff.windows import WindowSpec, data_range, run_diff
 from log_agent.ingestion.batch import run_batch
 from log_agent.ingestion.labels import load_labels
 
@@ -93,7 +93,7 @@ def test_ingest_build_suggest_and_diff(ingest_schema, deploy_log, monkeypatch, t
         assert result.error_lines_before == 0 and result.error_lines_after > 0
 
         store.create_tables(conn, saved)
-        diff_id = store.save_diff(conn, saved, result, summarize(result), "suggested")
+        diff_id = store.save_diff(conn, saved, result, None, "suggested")
         n_saved = conn.execute(
             sql.SQL("SELECT count(*) FROM {}.diff_templates WHERE diff_id = %s").format(
                 sql.Identifier(saved)

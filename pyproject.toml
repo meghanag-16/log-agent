@@ -16,6 +16,9 @@ dependencies = [
     "dbt-core>=1.12",
     "dbt-postgres>=1.11",
     "scikit-learn>=1.10.0",
+    "langgraph>=1.3.4",
+    "mcp>=2.3.0",
+    "pydantic>=2.14",
 ]
 
 [project.scripts]
@@ -23,6 +26,8 @@ log-agent-check = "log_agent.checks:main"
 log-agent-ingest = "log_agent.ingestion.cli:main"
 log-agent-detect = "log_agent.detection.cli:main"
 log-agent-diff = "log_agent.deploy_diff.cli:main"
+log-agent-explain = "log_agent.agent.cli:main"
+log-agent-mcp = "log_agent.mcp_server.server:main"
 
 [dependency-groups]
 dev = [
