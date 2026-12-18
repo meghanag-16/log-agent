@@ -1,4 +1,4 @@
-"""Ollama integration tests. Local only: CI runners have no Ollama container."""
+"""Ollama integration tests: need the Ollama container with both models pulled (CI pulls them)."""
 
 import pytest
 

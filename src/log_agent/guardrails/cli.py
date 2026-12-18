@@ -8,6 +8,9 @@ Commands
                 read unmasked log text
   scan          check every Drain3 template (and with --lines, every masked log line)
                 against the injection rules and report what matches
+  names         which values in template slots the name-masking rule would replace
+                (one capitalised word of letters, not a template word or a known log
+                word), counted over every masked log line
   cache         explanation cache size, hits and the share of explanations it served
 """
 
@@ -25,6 +28,7 @@ from log_agent import db
 from log_agent.agent import store as agent_store
 from log_agent.config import Settings, load_settings
 from log_agent.guardrails import cache, injection, roles
+from log_agent.masking.name_slots import KNOWN_LOG_WORDS, NAME_SHAPE_SQL
 
 
 def project_schemas(s: Settings) -> list[str]:
@@ -112,6 +116,54 @@ def cmd_scan(args, s: Settings) -> int:
     return 0
 
 
+_NAMES_SQL = """
+WITH lines AS (
+    SELECT regexp_split_to_array(trim(l.content_masked), '\\s+') AS tokens,
+           string_to_array(t.template, ' ') AS template_tokens
+    FROM {raw}.raw_logs AS l
+    JOIN {raw}.templates AS t ON t.template_id = l.template_id
+    {limit}
+)
+SELECT msg.token, count(*) AS n
+FROM lines,
+     unnest(template_tokens) WITH ORDINALITY AS tpl (token, pos),
+     unnest(tokens) WITH ORDINALITY AS msg (token, pos)
+WHERE msg.pos = tpl.pos
+  AND tpl.token = '<*>'
+  AND cardinality(tokens) = cardinality(template_tokens)
+  AND msg.token ~ {shape}
+  AND msg.token <> ALL({known})
+  AND NOT EXISTS (
+      SELECT 1 FROM {raw}.templates AS t2
+      WHERE msg.token = ANY(regexp_split_to_array(t2.template, '[^A-Za-z]+'))
+  )
+GROUP BY msg.token
+ORDER BY n DESC, msg.token
+"""
+
+
+def cmd_names(args, s: Settings) -> int:
+    """Which slot values the name rule would mask, over the masked log lines."""
+    limit = sql.SQL("")
+    if args.max_lines:
+        limit = sql.SQL("ORDER BY l.source, l.line_no LIMIT {}").format(sql.Literal(args.max_lines))
+    query = sql.SQL(_NAMES_SQL).format(
+        raw=sql.Identifier(s.raw_schema),
+        limit=limit,
+        shape=sql.Literal(NAME_SHAPE_SQL),
+        known=sql.Literal(sorted(KNOWN_LOG_WORDS)),
+    )
+    started = time.perf_counter()
+    with db.connect_readonly(s.reader_url, 0) as conn:
+        rows = conn.execute(query).fetchall()
+    took = time.perf_counter() - started
+    total = sum(n for _, n in rows)
+    print(f"name-shaped slot values: {total:,} in {len(rows):,} distinct words ({took:.1f} s)")
+    for token, n in rows[: args.top]:
+        print(f"  {n:>12,}  {token}")
+    return 0
+
+
 def cmd_cache(args, s: Settings) -> int:
     with db.connect(s.database_url) as conn:
         agent_store.create_tables(conn, s.agent_schema)
@@ -137,6 +189,10 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--lines", action="store_true", help="also scan every masked log line")
     sc.add_argument("--max-lines", type=int, default=0, help="stop after N lines (0 = all)")
     sc.set_defaults(func=cmd_scan)
+    nm = sub.add_parser("names", help="slot values the name-masking rule would replace")
+    nm.add_argument("--max-lines", type=int, default=0, help="check only the first N lines")
+    nm.add_argument("--top", type=int, default=20, help="how many words to list")
+    nm.set_defaults(func=cmd_names)
     sub.add_parser("cache", help="explanation cache statistics").set_defaults(func=cmd_cache)
     return p
 

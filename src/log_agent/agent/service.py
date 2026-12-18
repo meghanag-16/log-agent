@@ -87,7 +87,7 @@ def format_result(result: AgentResult, explanation_id: uuid.UUID | None) -> list
         f"next step:      {e.suggested_next_step}",
         f"runbooks used:  {', '.join(result.runbook_ids) or '-'}",
         f"tools called:   {', '.join(result.tools_called)}",
-        f"masked values:  {result.masked_entities} replaced by Presidio before the model call",
+        f"masked values:  {result.masked_entities} replaced by masking before the model call",
         f"answer from:    {SOURCE_NOTE[result.source]}, model calls: {result.attempts}",
     ]
     for problem in result.problems:

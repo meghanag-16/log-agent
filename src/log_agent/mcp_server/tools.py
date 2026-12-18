@@ -159,8 +159,14 @@ def get_block_sequence(
         "events": list(events.values()),  # in order of first appearance
         "template_sequence": [int(r[4]) for r in rows],
         "lines": [
-            {"ts": _iso(ts), "level": level, "component": comp, "text": text}
-            for ts, level, comp, text, _, _ in rows[:max_lines]
+            {
+                "ts": _iso(ts),
+                "level": level,
+                "component": comp,
+                "text": text,
+                "template_id": int(tid),
+            }
+            for ts, level, comp, text, tid, _ in rows[:max_lines]
         ],
         "lines_truncated": max(0, len(rows) - max_lines),
     }

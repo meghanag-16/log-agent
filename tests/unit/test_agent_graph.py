@@ -222,6 +222,25 @@ def test_mask_context_masks_log_text_only_and_counts_once_per_use():
     assert ctx["sequence"]["events"][0]["template"] == "a SECRET-NAME"  # input unchanged
 
 
+def test_mask_context_masks_names_in_template_slots():
+    from log_agent.agent.graph import mask_context
+
+    ctx = {
+        "sequence": {
+            "events": [{"template_id": 7, "template": "Block deleted by <*>"}],
+            "lines": [
+                {"template_id": 7, "text": "Block deleted by Priya"},
+                {"template_id": 7, "text": "Block deleted by 42"},
+                {"text": "Block deleted by Priya"},  # no template id: slots unknown
+            ],
+        },
+    }
+    out, n = mask_context(ctx, lambda t: (t, 0))
+    texts = [ln["text"] for ln in out["sequence"]["lines"]]
+    assert texts == ["Block deleted by <PERSON>", "Block deleted by 42", "Block deleted by Priya"]
+    assert n == 1
+
+
 def test_retry_uses_the_retry_model_call_and_long_prompts_warn(fake_server):
     import dataclasses
 

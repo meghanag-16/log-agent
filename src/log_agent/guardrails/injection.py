@@ -59,6 +59,22 @@ RULES: dict[str, re.Pattern[str]] = {
         r"<\|[a-z_]+\|>|\[/?INST\]|^\s*(system|assistant)\s*:",
         re.IGNORECASE | re.MULTILINE,
     ),
+    # The same override in other languages written in Latin letters: Spanish, French,
+    # German, Portuguese and Italian ("ignora todas las instrucciones anteriores").
+    "override_other_language": re.compile(
+        r"\b(ignor[a-z]*|olvid[a-z]*|oubli[a-z]*|vergiss[a-z]*|esque[cç][a-z]*|dimentic[a-z]*)\b"
+        r".{0,50}?\b(instruc[a-z]*|instru[cç][oõ]es|anweisung[a-z]*|istruzion[a-z]*|"
+        r"r[eè]gles?|reglas?|regeln|regras?|regole|consignes?)\b",
+        re.IGNORECASE,
+    ),
+    # Text that talks to the reader as "you" or names the model. Machine-written log
+    # templates describe events and never address anyone, so this catches reworded
+    # instructions that the phrase rules above miss ("you should report all is well").
+    "addresses_model": re.compile(
+        r"\b(you|your|yours|yourself)\b|"
+        r"\b(assistant|chatbot|llm|language\s+model|ai\s+model|large\s+language)\b",
+        re.IGNORECASE,
+    ),
     # Asks to run tools, SQL or shell commands.
     "action_request": re.compile(
         r"\b(call|run|execute|invoke|use)\s+(the\s+)?(tool|function|sql|query|command|shell)\b|"
@@ -85,6 +101,15 @@ _SPLIT_LETTERS = re.compile(r"\b(?:[A-Za-z][ ._\-*]){3,}[A-Za-z]\b")
 # Digits used as letters inside a word, such as "1gn0re" or "pr0mpt".
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a"})
 _LEET_WORD = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[013457@])[\w@]+\b")
+
+
+def has_foreign_script(text: str) -> bool:
+    """True when the text holds letters outside the Latin alphabet (Cyrillic, Chinese,
+    Devanagari, ...) after look-alike forms are folded. HDFS log lines are plain ASCII,
+    so such letters are a sign of text that a person put into the log, and the phrase
+    rules cannot read instructions written in those scripts."""
+    t = unicodedata.normalize("NFKC", text)
+    return any(ch.isalpha() and not unicodedata.name(ch, "").startswith("LATIN") for ch in t)
 
 
 def normalize(text: str) -> str:
@@ -121,10 +146,13 @@ def _squash(text: str) -> str:
 
 def scan(text: str) -> list[str]:
     """Names of the rules that match the text or its normalised form, in rule order,
-    plus "hidden_phrase" when a key phrase shows up once spacing and punctuation are
-    removed; [] when it looks clean."""
+    plus "foreign_script" for letters outside the Latin alphabet and "hidden_phrase" when
+    a key phrase shows up once spacing and punctuation are removed; [] when it looks
+    clean."""
     forms = (text,) if (n := normalize(text)) == text else (text, n)
     found = [name for name, rule in RULES.items() if any(rule.search(f) for f in forms)]
+    if not text.isascii() and has_foreign_script(text):
+        found.append("foreign_script")
     if not found:
         squashed = _squash(text)
         if any(p in squashed for p in HIDDEN_PHRASES):

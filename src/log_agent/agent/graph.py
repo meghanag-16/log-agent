@@ -11,7 +11,8 @@
 collect   calls MCP tools for the facts (anomaly: get_anomaly + get_block_sequence;
           diff: get_deploy_diff for a saved diff, run_deploy_diff for a window)
 retrieve  calls the MCP tool search_runbooks; if it fails the flow goes on without runbooks
-mask      runs Presidio over every log template and log line
+mask      masks name-shaped values in template slots, then runs Presidio over every log
+          template and log line
 guard     withholds log text that looks like injected instructions, neutralizes prompt
           tags in the rest, renders the facts as text and computes the cache key
 cache     returns a stored answer for the same facts (same templates with the same counts)
@@ -53,6 +54,7 @@ from log_agent.guardrails import fallback
 from log_agent.guardrails.answer_checks import check_answer
 from log_agent.guardrails.cache import Cache, PgCache, cache_key
 from log_agent.guardrails.injection import guard_context
+from log_agent.masking.name_slots import mask_name_slots, template_words
 from log_agent.masking.presidio_masker import mask_for_model_with_count
 
 GenerateFn = Callable[[str], dict[str, Any]]
@@ -164,6 +166,15 @@ def mask_context(context: dict[str, Any], mask: MaskFn) -> tuple[dict[str, Any],
 
     out = json.loads(json.dumps(context))  # deep copy of plain JSON data
     if "sequence" in out:
+        # Name-shaped values in a line's template slots are masked first, while the line
+        # still lines up token for token with its template (see masking/name_slots.py).
+        templates = {e.get("template_id"): e["template"] for e in out["sequence"]["events"]}
+        known = template_words(list(templates.values()))
+        for ln in out["sequence"]["lines"]:
+            template = templates.get(ln.get("template_id"))
+            if template:
+                ln["text"], n = mask_name_slots(ln["text"], template, known)
+                total += n
         for e in out["sequence"]["events"]:
             e["template"] = m(e["template"])
         for ln in out["sequence"]["lines"]:
