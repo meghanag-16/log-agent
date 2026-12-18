@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS {schema}.runbook_chunks (
     PRIMARY KEY (runbook_id, chunk_no)
 );
 
+-- Full-text search over each section, for keyword and hybrid retrieval. Generated, so it
+-- is always in step with the text and needs no re-embedding.
+ALTER TABLE {schema}.runbook_chunks ADD COLUMN IF NOT EXISTS search_text tsvector
+    GENERATED ALWAYS AS (to_tsvector('english', title || ' ' || section || ' ' || body)) STORED;
+
 CREATE TABLE IF NOT EXISTS {schema}.explanations (
     explanation_id      uuid        PRIMARY KEY,
     created_at          timestamptz NOT NULL DEFAULT now(),

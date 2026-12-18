@@ -134,9 +134,10 @@ def build_server(
 
     @server.tool(annotations=READ_ONLY)
     async def search_runbooks(query: str, k: int = 4) -> dict:
-        """The k runbook sections closest to the query (vector search in pgvector)."""
+        """The k runbook sections that best match the query (vector, keyword or hybrid
+        search in PostgreSQL, set by RETRIEVAL_MODE)."""
         return await readonly(tools.search_runbooks)(
-            s.agent_schema, query, embed_fn, s.embed_model, k
+            s.agent_schema, query, embed_fn, s.embed_model, k, s.retrieval_mode
         )
 
     return server

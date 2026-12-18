@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS {schema}.log_line_blocks (
     PRIMARY KEY (source, line_no, block_id)
 );
 
+-- The agent's block lookup (get_block_sequence) filters on block_id alone, which the
+-- primary key cannot serve, so without this every lookup reads the whole table.
+CREATE INDEX IF NOT EXISTS log_line_blocks_block_id_idx ON {schema}.log_line_blocks (block_id);
+
 CREATE TABLE IF NOT EXISTS {schema}.templates (
     template_id   integer     PRIMARY KEY,
     template      text        NOT NULL,

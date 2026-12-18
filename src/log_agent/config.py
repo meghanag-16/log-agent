@@ -39,6 +39,7 @@ class Settings:
     llm_num_ctx: int = 8192  # model context window in tokens, sent with every call
     llm_retry_temperature: float = 0.3  # a retry with temperature 0 would repeat the answer
     llm_retry_think: bool = False  # let qwen3 reason before a retry (slower on a CPU)
+    retrieval_mode: str = "hybrid"  # vector, keyword or hybrid (runbook search)
 
     @property
     def reader_url(self) -> str:
@@ -95,4 +96,5 @@ def load_settings() -> Settings:
         llm_num_ctx=int(os.getenv("LLM_NUM_CTX", "8192")),
         llm_retry_temperature=float(os.getenv("LLM_RETRY_TEMPERATURE", "0.3")),
         llm_retry_think=_flag("LLM_RETRY_THINK", False),
+        retrieval_mode=os.getenv("RETRIEVAL_MODE", "hybrid").strip().lower(),
     )

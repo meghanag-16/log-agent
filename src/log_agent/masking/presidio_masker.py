@@ -29,6 +29,7 @@ BUILTIN_ENTITIES = {
     "PERSON": "<PERSON>",
     "PHONE_NUMBER": "<PHONE>",
     "CREDIT_CARD": "<CREDIT_CARD>",
+    "USER_NAME": "<USER>",
 }
 
 
@@ -37,16 +38,37 @@ BUILTIN_ENTITIES = {
 # BlockInfo or DataNode$DataXceiver, never of a person's name.
 _CODE_LIKE = re.compile(r"[._$/\d]|[a-z][A-Z]")
 
+# Words that, right before a single capitalised word, say it names a person:
+# "user Alice", "owner: Bob", "requested by Carol", "login=Dave".
+_NAME_CONTEXT = re.compile(
+    r"\b(user|username|owner|login|name|by|contact|operator|admin|person)\s*[:=]?\s*$",
+    re.IGNORECASE,
+)
 
-def is_false_person(entity: str, span: str) -> bool:
+# key=value or key: value fields that hold an account name. The value is masked whatever
+# it looks like (lower case, with digits), because the key already says what it is.
+# Each look-behind has a fixed width, which Python's re requires.
+USER_FIELD_KEYS = ("user", "username", "ugi", "owner", "login", "account")
+USER_FIELD_REGEX = (
+    "(?i)(?:"
+    + "|".join(f"(?<=\\b{k}{sep})" for k in USER_FIELD_KEYS for sep in ("=", ":", ": "))
+    + ")[A-Za-z][A-Za-z0-9_.-]*"
+)
+
+
+def is_false_person(entity: str, span: str, before: str = "") -> bool:
     """spaCy's small model tags log words as PERSON (measured on HDFS_v1 templates:
-    "BlockInfo", "java.nio.channels", "Broken" in "Broken pipe"). A PERSON hit is kept
-    only when it is at least two words and does not look like code, so "John Smith" is
-    still masked. The trade-off: a lone first name is not masked by this rule (the
-    regex patterns for emails, IPs, UUIDs and block IDs are not affected)."""
+    "BlockInfo", "java.nio.channels", "Broken" in "Broken pipe"). A PERSON hit is
+    dropped when it looks like code. A one-word hit is kept only when the text right
+    before it (`before`) is a word such as "user", "owner" or "by", so "user Alice" is
+    masked while "Broken pipe" is not. Two-word names such as "John Smith" are kept."""
     if entity != "PERSON":
         return False
-    return bool(_CODE_LIKE.search(span)) or len(span.split()) < 2
+    if _CODE_LIKE.search(span):
+        return True
+    if len(span.split()) >= 2:
+        return False
+    return not _NAME_CONTEXT.search(before[-40:])
 
 
 class PresidioMasker:
@@ -70,6 +92,13 @@ class PresidioMasker:
                     patterns=[Pattern(name=p.entity.lower(), regex=p.regex, score=0.9)],
                 )
             )
+        self._analyzer.registry.add_recognizer(
+            PatternRecognizer(
+                supported_entity="USER_NAME",
+                name="log_agent_user_name",
+                patterns=[Pattern(name="user_field", regex=USER_FIELD_REGEX, score=0.9)],
+            )
+        )
         self._placeholders = {p.entity: p.placeholder for p in PATTERNS} | BUILTIN_ENTITIES
         self._operators = {
             entity: OperatorConfig("replace", {"new_value": placeholder})
@@ -89,7 +118,11 @@ class PresidioMasker:
             entities=list(self._placeholders),
             score_threshold=self._threshold,
         )
-        results = [r for r in results if not is_false_person(r.entity_type, text[r.start : r.end])]
+        results = [
+            r
+            for r in results
+            if not is_false_person(r.entity_type, text[r.start : r.end], text[: r.start])
+        ]
         out = self._anonymizer.anonymize(
             text=text, analyzer_results=results, operators=self._operators
         )

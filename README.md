@@ -64,6 +64,11 @@ HDFS_v1 dataset (11,175,629 lines).
 - Runbooks are re-embedded only when their text or the embedding model changes (a hash
   per section), and every section is retrieved on its own, so the prompt gets the "Log
   signs" or "Next steps" part that fits instead of whole documents.
+- Runbook search is hybrid: pgvector similarity and PostgreSQL full-text ranking are
+  combined by reciprocal rank fusion. Embeddings find sections that mean the same thing
+  in other words; the keyword ranking finds rare exact words such as "PacketResponder"
+  or "Interrupted" that a small embedding model blurs. `RETRIEVAL_MODE` switches between
+  vector, keyword and hybrid, and `eval --mode all` compares the three.
 - Deploy-diff summaries are written by the local model from the diff and the retrieved
   runbooks; a diff is still saved when the model is down, and can be explained later.
 - Log lines are treated as untrusted input. Every template and line is checked against
@@ -71,7 +76,10 @@ HDFS_v1 dataset (11,175,629 lines).
   the answer, prompt tags and chat-template tokens, tool or SQL requests) before the
   prompt is built. A flagged text is withheld from the model and stored with the
   explanation as evidence; prompt tags in the remaining text are made inert, so a log
-  line can never close the `<log_data>` block.
+  line can never close the `<log_data>` block. The rules also run on a normalised copy
+  of each text (look-alike Unicode letters folded, invisible characters removed, letters
+  split by spaces or dots joined, digits used as letters read as letters), so common
+  disguises such as "i g n o r e" or "1gn0re" are caught too.
 - Answers are checked beyond the schema: an answer that contains something shaped like
   a real IP, email, UUID or block id (the model only ever sees placeholders), prompt
   tags, or empty filler is rejected and retried with the reason added to the prompt.
@@ -97,6 +105,9 @@ HDFS_v1 dataset (11,175,629 lines).
 - Every outside call has a limit: model answers, embeddings, each MCP tool call and each
   database query (statement timeout). A runbook search that fails or times out does
   not stop the explanation; it continues without runbooks and says so.
+- Stored parameters are kept in step with the final templates: after every batch load or
+  stream run, the lines of each template that Drain3 generalised during the run get
+  their parameters re-derived (`refresh-params` does the same on demand).
 - Each batch is one transaction: rows, block links, templates, the Drain3 parser state
   and the resume checkpoint are committed together, so template IDs stay stable across
   restarts and a crash never leaves a half-written batch.
@@ -110,7 +121,9 @@ Ingestion of the full HDFS_v1 dataset:
 | Lines ingested | 11,175,629 of 11,175,629 |
 | dbt data-quality tests | all passing |
 | Masked lines still containing an IP, email or block ID | 0 |
-| Lines whose stored params lag their final template | 27,776 (0.25%), corrected by the dbt view `line_params` |
+| Lines whose stored params lagged their final template, before the params refresh | 27,776 (0.25%) |
+| ... after `refresh-params` (21 of 47 templates had stale rows) | 0, in 378.9 s |
+| Block lookup by block_id with the new index (first run, cold cache) | 16.8 ms, index scan |
 | Re-run of the full load | 0 new rows |
 
 Ingest throughput benchmark (200,000-line sample built from the Loghub HDFS_2k file,
@@ -179,13 +192,18 @@ within run-to-run noise.
 Agent on the full HDFS_v1 dataset, on the laptop (Ollama in Docker on the CPU,
 qwen3:1.7b for answers, qwen3-embedding:0.6b for retrieval, 8 runbooks in 31 sections).
 
-Runbook retrieval on 24 labelled queries (evals/runbook_retrieval.csv), runbook level:
+Runbook retrieval on 24 labelled queries (evals/runbook_retrieval.csv), runbook level,
+by search mode (`log-agent-explain eval --mode all`; hybrid is the default):
 
-| Measure | Value |
-|---|---|
-| hit@1 (right runbook ranked first) | 0.75 |
-| hit@3 | 0.96 |
-| Mean reciprocal rank | 0.84 |
+| Mode | hit@1 | hit@3 | MRR |
+|---|---|---|---|
+| Vector (pgvector cosine) | 0.75 | 0.96 | 0.84 |
+| Keyword (PostgreSQL full-text) | 0.62 | 0.88 | 0.76 |
+| Hybrid (reciprocal rank fusion of both) | 0.83 | 0.96 | 0.89 |
+
+Neither mode alone matches the fusion: keyword search is weaker overall, but it ranks
+rare exact words such as "PacketResponder ... Interrupted" first, which the vector search
+missed, and fusing the two lifted hit@1 from 0.75 to 0.83.
 
 Ablation: adding one plain-English sentence to two runbooks about the lines that were
 missed ("PacketResponder ... Interrupted", "Starting thread to transfer block") moved
@@ -208,6 +226,7 @@ Guardrails on the full HDFS_v1 dataset, on the laptop:
 |---|---|
 | Injection rules over all 47 templates | 0 flagged |
 | Injection rules over all 11,175,629 masked log lines | 0 flagged, 364.9 s |
+| ... with the normalised second check (look-alike letters, invisible characters, spaced or digit-swapped letters) | 0 flagged, 1029.4 s |
 | SELECT-only role: write attempt / unmasked `content` column | both refused by PostgreSQL |
 | Answers that needed a retry or the fallback (3 blocks, 1 diff) | 0 of 4 |
 
@@ -246,6 +265,7 @@ uv run --env-file .env log-agent-ingest labels
 uv run --env-file .env log-agent-ingest batch        # resumable; --max-lines N for a quick try
 uv run --env-file .env dbt build --project-dir dbt --profiles-dir dbt
 uv run --env-file .env log-agent-ingest status
+uv run --env-file .env log-agent-ingest refresh-params   # re-derive stored params from the final templates
 ```
 
 After a partial load, add `--vars "{label_coverage_severity: warn}"` to the dbt command.
@@ -284,8 +304,8 @@ run and, for `diff`, a saved diff):
 
 ```
 uv run --env-file .env log-agent-explain index                  # embed runbooks/ into pgvector
-uv run --env-file .env log-agent-explain eval                   # retrieval hit@1, hit@3, MRR
-uv run --env-file .env log-agent-explain search "PendingReplicationMonitor timed out block"
+uv run --env-file .env log-agent-explain eval --mode all        # hit@1, hit@3, MRR for vector, keyword, hybrid
+uv run --env-file .env log-agent-explain search "PendingReplicationMonitor timed out block" --mode hybrid
 uv run --env-file .env log-agent-explain top --n 3              # explain the top flagged test blocks
 uv run --env-file .env log-agent-explain anomaly <block_id>
 uv run --env-file .env log-agent-explain diff <diff_id>         # explain a saved diff, store its summary
@@ -348,10 +368,9 @@ creates and checks the SELECT-only role, and runs the integration and end-to-end
 
 ## Limitations
 
-- Stored parameters follow the template as it was when the line was parsed. Drain3 can
-  make a template more general later, so 0.25% of lines hold parameters for an older
-  template version. The dbt view `line_params` derives them from the final template on
-  demand; code that needs parameters should read the view, not `raw_logs.params`.
+- Stored parameters are re-derived only for templates that changed during a load or
+  stream run, at the end of that run. While a run is in progress, lines of a template
+  that has just been generalised can briefly hold parameters for the older version.
 - HDFS_v1 has no time zone, so timestamps are stored as written, without a zone.
 - Ingestion runs one process at a time (an advisory lock enforces it), because all
   ingestion shares one Drain3 state.
@@ -381,10 +400,13 @@ creates and checks the SELECT-only role, and runs the integration and end-to-end
   real runbooks, and they cover eight failure types. Anything outside them gets an
   answer from the model's own knowledge, which a 1.7B model may get wrong.
 - The quality of the explanations is not measured yet.
-- The injection rules are regular expressions for common phrasings. They do not catch
-  every possible attack (for example instructions in another language or spread over
-  several lines), which is why delimiters, read-only access and answer checks stay in
-  place as further layers.
+- The injection rules are regular expressions for common phrasings, also run on a
+  normalised copy of the text. They still do not catch every possible attack (for
+  example instructions in another language, paraphrases outside the rules, or text
+  spread over several lines), which is why delimiters, read-only access and answer
+  checks stay in place as further layers. The normalised check makes a full scan of
+  every log line about 2.8 times slower (1029.4 s instead of 364.9 s); a single
+  explanation checks at most a few dozen lines, so it is not affected noticeably.
 - The fallback answer states the facts and the closest runbook but never a cause, so it
   is less useful than a model answer. A deploy-diff explained by the fallback keeps no
   summary, so it can be explained again once the model answers.
@@ -400,7 +422,10 @@ creates and checks the SELECT-only role, and runs the integration and end-to-end
 - A 1.7B model on a CPU takes tens of seconds per explanation, and every deploy-diff run
   waits for one unless `--no-explain` is used.
 - Presidio uses spaCy's small English model, which tagged log words as person names
-  on HDFS_v1 ("BlockInfo", "java.nio.channels", "Broken" in "Broken pipe"). A person
-  name is therefore only masked when it is at least two words and does not look like
-  code, so a lone first name in a log line would reach the model unmasked. Emails, IPs,
-  UUIDs and block IDs are masked by regex and are not affected.
+  on HDFS_v1 ("BlockInfo", "java.nio.channels", "Broken" in "Broken pipe"). A one-word
+  name is therefore only masked when the word before it says it names someone ("user",
+  "owner", "by", "login", ...), and values of account fields (`user=`, `ugi=`,
+  `owner=`, `login=`, `account=`) are always masked. A lone first name in free text
+  with no such word before it, or one that spaCy does not tag at all, still reaches the
+  model unmasked. Emails, IPs, UUIDs and block IDs are masked by regex and are not
+  affected.

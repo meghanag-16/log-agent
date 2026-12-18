@@ -331,8 +331,9 @@ def search_runbooks(
     embed: runbooks.EmbedFn,
     embed_model: str,
     k: int = 4,
+    mode: runbooks.RetrievalMode = "hybrid",
 ) -> dict[str, Any]:
-    hits = runbooks.search(conn, agent_schema, query, embed, embed_model, k)
+    hits = runbooks.search(conn, agent_schema, query, embed, embed_model, k, mode)
     return {
         "query": query,
         "hits": [

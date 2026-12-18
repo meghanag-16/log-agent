@@ -51,12 +51,16 @@ def cmd_index(args, s: Settings) -> int:
 
 
 def cmd_search(args, s: Settings) -> int:
+    mode = args.mode or s.retrieval_mode
     with db.connect_readonly(s.reader_url, s.db_statement_timeout_ms) as conn:
         hits = runbooks.search(
-            conn, s.agent_schema, args.query, ollama_embedder(s), s.embed_model, args.k
-        )
-    for h in hits:
-        print(f"{h.distance:.4f}  {h.runbook_id}  [{h.section}]")
+            conn, s.agent_schema, args.query, ollama_embedder(s), s.embed_model, args.k, mode,
+        )  # fmt: skip
+    # Results are in rank order for the chosen mode. The vector distance is shown for
+    # reference only: in keyword and hybrid mode it is not what decides the order.
+    print(f"retrieval mode: {mode}")
+    for rank, h in enumerate(hits, start=1):
+        print(f"{rank}. {h.runbook_id}  [{h.section}]  vector distance {h.distance:.4f}")
     return 0
 
 
@@ -76,22 +80,46 @@ def retrieval_scores(ranked: list[list[str]], expected: list[str]) -> dict[str, 
     return {"hit@1": hit1, "hit@3": hit3, "mrr": mrr / n}
 
 
+MODES = ("vector", "keyword", "hybrid")
+
+
+def _memo(embed):
+    """Embed each distinct text once, so comparing modes costs one model call per query."""
+    seen: dict[str, list[float]] = {}
+
+    def wrapped(texts: list[str]) -> list[list[float]]:
+        missing = [t for t in texts if t not in seen]
+        if missing:
+            seen.update(zip(missing, embed(missing), strict=True))
+        return [seen[t] for t in texts]
+
+    return wrapped
+
+
 def cmd_eval(args, s: Settings) -> int:
     cases = load_eval_cases(args.cases)
-    embed = ollama_embedder(s)
-    ranked: list[list[str]] = []
+    embed = _memo(ollama_embedder(s))
+    modes = MODES if args.mode == "all" else (args.mode or s.retrieval_mode,)
+    results: dict[str, dict[str, float]] = {}
     with db.connect_readonly(s.reader_url, s.db_statement_timeout_ms) as conn:
-        for query, expected in cases:
-            hits = runbooks.search(conn, s.agent_schema, query, embed, s.embed_model, k=12)
-            ids = list(dict.fromkeys(h.runbook_id for h in hits))
-            ranked.append(ids)
-            mark = "ok " if ids[:1] == [expected] else ("top3" if expected in ids[:3] else "MISS")
-            print(f"{mark}  expected {expected:<26} got {', '.join(ids[:3])}")
-    scores = retrieval_scores(ranked, [e for _, e in cases])
-    print(
-        f"\n{len(cases)} queries, {s.embed_model}: hit@1 {scores['hit@1']:.2f}  "
-        f"hit@3 {scores['hit@3']:.2f}  MRR {scores['mrr']:.2f}"
-    )
+        for mode in modes:
+            ranked: list[list[str]] = []
+            print(f"retrieval mode: {mode}")
+            for query, expected in cases:
+                hits = runbooks.search(
+                    conn, s.agent_schema, query, embed, s.embed_model, k=12, mode=mode
+                )
+                ids = list(dict.fromkeys(h.runbook_id for h in hits))
+                ranked.append(ids)
+                mark = (
+                    "ok " if ids[:1] == [expected] else ("top3" if expected in ids[:3] else "MISS")
+                )
+                print(f"{mark}  expected {expected:<26} got {', '.join(ids[:3])}")
+            results[mode] = retrieval_scores(ranked, [e for _, e in cases])
+            print()
+    print(f"{len(cases)} queries, {s.embed_model}")
+    for mode, sc in results.items():
+        print(f"{mode:<8} hit@1 {sc['hit@1']:.2f}  hit@3 {sc['hit@3']:.2f}  MRR {sc['mrr']:.2f}")
     return 0
 
 
@@ -176,10 +204,14 @@ def build_parser() -> argparse.ArgumentParser:
     se = sub.add_parser("search", help="closest runbook sections to a text")
     se.add_argument("query")
     se.add_argument("--k", type=int, default=4)
+    se.add_argument("--mode", choices=MODES, help="default: RETRIEVAL_MODE (hybrid)")
     se.set_defaults(func=cmd_search)
 
     ev = sub.add_parser("eval", help="retrieval hit rate on labelled queries")
     ev.add_argument("--cases", type=Path, default=DEFAULT_EVAL_CASES)
+    ev.add_argument(
+        "--mode", choices=[*MODES, "all"], help="default: RETRIEVAL_MODE; all = compare"
+    )
     ev.set_defaults(func=cmd_eval)
 
     def add_agent_options(sp):

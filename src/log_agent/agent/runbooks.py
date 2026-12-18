@@ -9,9 +9,11 @@ return the one part that fits (for example the log signs or the next steps).
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import psycopg
 from psycopg import sql
@@ -156,6 +158,21 @@ def index_runbooks(
     return report
 
 
+RetrievalMode = Literal["vector", "keyword", "hybrid"]
+RRF_K = 60  # reciprocal rank fusion constant (the usual value from the RRF paper)
+_WORD = re.compile(r"[A-Za-z]{2,}")
+
+
+def keyword_query(query: str, limit: int = 60) -> str:
+    """An OR tsquery over the words of the query, for to_tsquery('english', ...).
+
+    Only letters are kept, so the string is always a valid tsquery and cannot inject
+    tsquery operators. Placeholders such as <BLOCK_ID> become plain words.
+    """
+    words = list(dict.fromkeys(w.lower() for w in _WORD.findall(query)))[:limit]
+    return " | ".join(words)
+
+
 def search(
     conn: psycopg.Connection,
     schema: str,
@@ -163,26 +180,64 @@ def search(
     embed: EmbedFn,
     embed_model: str,
     k: int = 4,
+    mode: RetrievalMode = "hybrid",
 ) -> list[SearchHit]:
-    """The k sections closest to the query (cosine distance), across all runbooks.
+    """The k best runbook sections for the query, across all runbooks.
 
-    The runbooks are a few dozen rows, so an exact scan is used; an approximate index
-    (HNSW) would only pay off with thousands of sections.
+    vector   cosine distance between embeddings (pgvector)
+    keyword  PostgreSQL full-text rank (english stemming) over title, section and body
+    hybrid   reciprocal rank fusion of both rankings: 1/(60 + vector rank) +
+             1/(60 + keyword rank). A section that shares a rare, telling word with
+             the query (for example "Interrupted") moves up even when its embedding is
+             close to a section about a similar-looking normal message.
+
+    The runbooks are a few dozen rows, so exact scans are used; an approximate index
+    (HNSW) would only pay off with thousands of sections. distance is always the
+    cosine distance, whatever the ranking.
     """
     if k < 1:
         raise ValueError("k must be at least 1")
+    if mode not in ("vector", "keyword", "hybrid"):
+        raise ValueError(f"unknown retrieval mode {mode!r}")
     vector = embed([QUERY_INSTRUCTION + query])[0]
+    terms = keyword_query(query)
+    order = {
+        "vector": sql.SQL("v_rank"),
+        "keyword": sql.SQL("coalesce(k_rank, 1000000), v_rank"),
+        "hybrid": sql.SQL("rrf DESC, v_rank"),
+    }[mode]
     try:
         rows = conn.execute(
             sql.SQL(
-                "SELECT runbook_id, title, section, body, embedding <=> %s::vector AS distance "
-                "FROM {}.runbook_chunks WHERE embed_model = %s "
-                "ORDER BY distance, runbook_id, chunk_no LIMIT %s"
-            ).format(sql.Identifier(schema)),
-            (vector_literal(vector), embed_model, k),
-        ).fetchall()
+                """
+                WITH scored AS (
+                    SELECT runbook_id, chunk_no, title, section, body,
+                           embedding <=> %(vec)s::vector AS distance,
+                           CASE WHEN %(terms)s = '' THEN 0
+                                ELSE ts_rank_cd(search_text, to_tsquery('english', %(terms)s))
+                           END AS k_score
+                    FROM {s}.runbook_chunks WHERE embed_model = %(model)s
+                ), ranked AS (
+                    SELECT *,
+                           rank() OVER (ORDER BY distance, runbook_id, chunk_no) AS v_rank,
+                           CASE WHEN k_score > 0 THEN
+                               rank() OVER (ORDER BY k_score DESC, runbook_id, chunk_no)
+                           END AS k_rank
+                    FROM scored
+                )
+                SELECT runbook_id, title, section, body, distance,
+                       1.0 / (%(rrf)s + v_rank)
+                       + coalesce(1.0 / (%(rrf)s + k_rank), 0) AS rrf
+                FROM ranked
+                ORDER BY {order}, runbook_id, chunk_no
+                LIMIT %(k)s
+                """
+            ).format(s=sql.Identifier(schema), order=order),
+            {"vec": vector_literal(vector), "terms": terms, "model": embed_model,
+             "rrf": RRF_K, "k": k},
+        ).fetchall()  # fmt: skip
     except psycopg.errors.UndefinedTable as exc:
         raise RuntimeError("runbooks are not indexed yet; run: log-agent-explain index") from exc
     if not rows:
         raise RuntimeError(f"no runbooks indexed with {embed_model}; run: log-agent-explain index")
-    return [SearchHit(r, t, sec, b, float(d)) for r, t, sec, b, d in rows]
+    return [SearchHit(r, t, sec, b, float(d)) for r, t, sec, b, d, _ in rows]

@@ -1,6 +1,11 @@
 import pytest
 
-from log_agent.agent.runbooks import QUERY_INSTRUCTION, load_runbooks, parse_runbook
+from log_agent.agent.runbooks import (
+    QUERY_INSTRUCTION,
+    keyword_query,
+    load_runbooks,
+    parse_runbook,
+)
 
 TEXT = """# Disk full on a DataNode
 
@@ -58,3 +63,11 @@ def test_project_runbooks_hold_no_unmasked_values(runbooks_dir):
 
 def test_query_instruction_is_one_prefix():
     assert QUERY_INSTRUCTION.endswith("Query: ")
+
+
+def test_keyword_query_keeps_only_words():
+    assert keyword_query("PacketResponder <*> for <BLOCK_ID> block Interrupted.") == (
+        "packetresponder | for | block | id | interrupted"
+    )
+    assert keyword_query("<*> 1 2 :") == ""
+    assert keyword_query("a b") == ""

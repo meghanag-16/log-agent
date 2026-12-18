@@ -96,9 +96,28 @@ def test_search_ranks_the_matching_runbook_first(agent_schema, runbooks_dir, fak
     runbooks.index_runbooks(conn, schema, runbooks.load_runbooks(runbooks_dir), fake_embed, "fake")
     # The bag-of-words stand-in only ranks well on distinctive words; ranking quality of
     # the real embedding model is measured by `log-agent-explain eval`.
-    hits = runbooks.search(conn, schema, "PendingReplicationMonitor timed out", fake_embed, "fake")
+    q = "PendingReplicationMonitor timed out"
+    hits = runbooks.search(conn, schema, q, fake_embed, "fake", mode="vector")
     assert hits[0].runbook_id == "replication-timeout"
     assert [h.distance for h in hits] == sorted(h.distance for h in hits)
+    for mode in ("keyword", "hybrid"):
+        assert runbooks.search(conn, schema, q, fake_embed, "fake", mode=mode)[0].runbook_id == (
+            "replication-timeout"
+        )
+
+
+def test_keyword_ranking_finds_the_rare_word(agent_schema, runbooks_dir, fake_embed):
+    """The query that vector search alone missed on the real model: only the write
+    pipeline runbook says "Interrupted"."""
+    conn, schema = agent_schema
+    runbooks.index_runbooks(conn, schema, runbooks.load_runbooks(runbooks_dir), fake_embed, "fake")
+    q = "PacketResponder <*> for block <BLOCK_ID> Interrupted."
+    hits = runbooks.search(conn, schema, q, fake_embed, "fake", mode="keyword")
+    assert hits[0].runbook_id == "write-pipeline-exception"
+    # Words the english config drops, or none at all, must not break the query.
+    assert runbooks.search(conn, schema, "the of <*> 123", fake_embed, "fake", mode="hybrid")
+    with pytest.raises(ValueError):
+        runbooks.search(conn, schema, q, fake_embed, "fake", mode="bm25")
     with pytest.raises(RuntimeError, match="no runbooks indexed with other-model"):
         runbooks.search(conn, schema, "x", fake_embed, "other-model")
 

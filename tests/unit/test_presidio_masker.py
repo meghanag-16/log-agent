@@ -64,3 +64,29 @@ def test_person_filter_rules():
     assert is_false_person("PERSON", "Broken")
     assert not is_false_person("PERSON", "Jane Doe")
     assert not is_false_person("EMAIL_ADDRESS", "x")
+    # a lone name is kept when the words before it say it names someone
+    assert not is_false_person("PERSON", "Alice", "Login failed for user ")
+    assert not is_false_person("PERSON", "Bob", "owner: ")
+    assert is_false_person("PERSON", "Alice", "Login failed for ")
+    assert is_false_person("PERSON", "BlockInfo", "user ")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ugi=alice ip=10.0.0.1 cmd=open", "ugi=<USER> ip=<IP> cmd=open"),
+        ("owner: bob9 perm=rw", "owner: <USER> perm=rw"),
+        ("User=Carol", "User=<USER>"),
+        ("username=dave.k", "username=<USER>"),
+    ],
+)
+def test_user_fields_are_masked(text, expected):
+    assert mask_for_model(text) == expected
+
+
+def test_lone_name_after_user_is_masked():
+    assert mask_for_model("Login failed for user Alice") == "Login failed for user <PERSON>"
+
+
+def test_key_must_be_a_whole_word():
+    assert mask_for_model("notuser=zz") == "notuser=zz"

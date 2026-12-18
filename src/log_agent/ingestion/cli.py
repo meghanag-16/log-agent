@@ -8,6 +8,9 @@ Commands
   produce    replay a log file into Redpanda (simulated stream)
   consume    read from Redpanda and load into PostgreSQL
   status     print row counts and checkpoints
+  refresh-params
+             rewrite stored params that lag their final Drain3 template (batch and
+             consume already do this for the templates that changed during their run)
 """
 
 from __future__ import annotations
@@ -31,6 +34,21 @@ def _connect_ready(s: Settings):
     conn = db.connect(s.database_url)
     db.create_tables(conn, s.raw_schema)
     return conn
+
+
+def _db_now(conn):
+    return conn.execute("SELECT now()").fetchone()[0]
+
+
+def _refresh_changed(conn, s: Settings, started) -> None:
+    """Templates that Drain3 generalised during this run can leave earlier lines with
+    outdated params; fix those lines now, so raw_logs.params stays correct."""
+    from log_agent.ingestion.params_refresh import changed_templates, refresh_params
+
+    ids = changed_templates(conn, s.raw_schema, started)
+    if ids:
+        r = refresh_params(conn, s.raw_schema, ids, log=lambda *_: None)
+        print(f"params: {r.rows_updated:,} rows updated in {r.templates_checked} changed templates")
 
 
 def _locked(conn) -> bool:
@@ -60,6 +78,7 @@ def cmd_batch(args, s: Settings) -> int:
     with _connect_ready(s) as conn:
         if not _locked(conn):
             return 1
+        started = _db_now(conn)
         r = run_batch(
             conn,
             s.raw_schema,
@@ -68,6 +87,7 @@ def cmd_batch(args, s: Settings) -> int:
             batch_size=args.batch_size,
             max_lines=args.max_lines,
         )
+        _refresh_changed(conn, s, started)
     print(
         f"done: {r.lines_seen:,} lines read, {r.rows_inserted:,} new rows, "
         f"{r.block_links_inserted:,} new block links"
@@ -105,6 +125,7 @@ def cmd_consume(args, s: Settings) -> int:
     with _connect_ready(s) as conn:
         if not _locked(conn):
             return 1
+        started = _db_now(conn)
         r = consume(
             conn,
             s.raw_schema,
@@ -114,6 +135,7 @@ def cmd_consume(args, s: Settings) -> int:
             batch_size=args.batch_size,
             idle_seconds=args.idle_seconds,
         )
+        _refresh_changed(conn, s, started)
     print(f"done: {r.lines_seen:,} messages, {r.rows_inserted:,} new rows")
     return 0
 
@@ -132,6 +154,23 @@ def cmd_status(args, s: Settings) -> int:
             ).format(sch)
         ):
             print(f"checkpoint {source}: line {last:,}")
+    return 0
+
+
+def cmd_refresh_params(args, s: Settings) -> int:
+    import time
+
+    from log_agent.ingestion.params_refresh import refresh_params
+
+    with _connect_ready(s) as conn:
+        if not _locked(conn):
+            return 1
+        t0 = time.perf_counter()
+        r = refresh_params(conn, s.raw_schema)
+    print(
+        f"done: {r.templates_checked} templates checked, {r.rows_updated:,} rows updated "
+        f"in {time.perf_counter() - t0:.1f} s"
+    )
     return 0
 
 
@@ -175,6 +214,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_consume)
 
     sub.add_parser("status", help="row counts and checkpoints").set_defaults(func=cmd_status)
+    sub.add_parser(
+        "refresh-params", help="rewrite params that lag their final template"
+    ).set_defaults(func=cmd_refresh_params)
     return p
 
 
