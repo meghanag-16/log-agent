@@ -47,3 +47,18 @@ def test_generate_json_passes_a_schema_as_format(monkeypatch):
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     assert ollama_client.generate_json("http://h:1", "m", "hi", schema=schema) == {"a": "b"}
     assert seen["body"]["format"] == schema
+
+
+def test_generate_json_sends_model_options(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(req, timeout):
+        seen["body"] = json.loads(req.data)
+        return FakeResponse(json.dumps({"response": "{}"}).encode())
+
+    monkeypatch.setattr(ollama_client.urllib.request, "urlopen", fake_urlopen)
+    ollama_client.generate_json("http://h:1", "m", "hi", temperature=0.3, num_ctx=8192, think=True)
+    assert seen["body"]["options"] == {"temperature": 0.3, "num_ctx": 8192}
+    assert seen["body"]["think"] is True
+    ollama_client.generate_json("http://h:1", "m", "hi")
+    assert seen["body"]["options"] == {"temperature": 0.0} and seen["body"]["think"] is False

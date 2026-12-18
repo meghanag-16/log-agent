@@ -28,6 +28,7 @@ log-agent-detect = "log_agent.detection.cli:main"
 log-agent-diff = "log_agent.deploy_diff.cli:main"
 log-agent-explain = "log_agent.agent.cli:main"
 log-agent-mcp = "log_agent.mcp_server.server:main"
+log-agent-guard = "log_agent.guardrails.cli:main"
 
 [dependency-groups]
 dev = [

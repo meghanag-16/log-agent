@@ -16,7 +16,8 @@ HDFS_v1 dataset (11,175,629 lines).
 | Anomaly detection: Isolation Forest baseline and random forest on per-block event-count vectors, scored against the HDFS labels | built |
 | Deploy-diff: new, vanished and spiking error templates between two time windows, with suggested deploy times | built |
 | Local LLM explanations (Ollama) with retrieval over hand-written runbooks in pgvector, through read-only MCP tools, for anomalous blocks and deploy-diffs | built |
-| Guardrails, FastAPI service, Streamlit dashboard, evals in CI | planned |
+| Guardrails: schema validation with retry and a rule-based fallback, answer checks, flagging of injected instructions in log lines, a SELECT-only database role, time limits on every model, tool and query call, explanation cache per template | built |
+| FastAPI service, Streamlit dashboard, evals in CI | planned |
 
 ## What makes it different
 
@@ -65,6 +66,37 @@ HDFS_v1 dataset (11,175,629 lines).
   signs" or "Next steps" part that fits instead of whole documents.
 - Deploy-diff summaries are written by the local model from the diff and the retrieved
   runbooks; a diff is still saved when the model is down, and can be explained later.
+- Log lines are treated as untrusted input. Every template and line is checked against
+  injection rules (instruction overrides, role changes, prompt probes, attempts to write
+  the answer, prompt tags and chat-template tokens, tool or SQL requests) before the
+  prompt is built. A flagged text is withheld from the model and stored with the
+  explanation as evidence; prompt tags in the remaining text are made inert, so a log
+  line can never close the `<log_data>` block.
+- Answers are checked beyond the schema: an answer that contains something shaped like
+  a real IP, email, UUID or block id (the model only ever sees placeholders), prompt
+  tags, or empty filler is rejected and retried with the reason added to the prompt.
+  After the retries, or when the model cannot be reached in time, a rule-based answer
+  built from the same facts and runbooks is used and stored as `fallback`, so a run
+  never ends without an answer and a fallback is never mistaken for a model answer.
+- Read-only access is enforced by PostgreSQL in two independent layers: the agent and
+  the MCP server log in as a role that has only SELECT (no access at all to the
+  unmasked `content` and `params` columns or the `line_params` view), and every session
+  of that role is read-only by default. Default privileges and a dbt post-hook keep the
+  grants right after every dbt rebuild.
+- Explanations are cached in PostgreSQL per template profile: two blocks with the same
+  templates and the same counts (the vector the detector scores) share one answer. The
+  key also covers the template texts, the retrieved runbook sections, the model and the
+  prompt version, so a changed runbook, model or prompt never serves a stale answer.
+- The prompt shows the model one example answer (about a different incident, marked
+  as not to be copied), because a small model follows a shown example more reliably
+  than a written description. It also explains that a "template" is a kind of log
+  message, not something deployed. The context window is set on every call
+  (`LLM_NUM_CTX`), since Ollama cuts an over-long prompt without an error, and the
+  agent warns when a prompt is estimated to be too long for it. A retry runs with a
+  little temperature, so it does not repeat the rejected answer word for word.
+- Every outside call has a limit: model answers, embeddings, each MCP tool call and each
+  database query (statement timeout). A runbook search that fails or times out does
+  not stop the explanation; it continues without runbooks and says so.
 - Each batch is one transaction: rows, block links, templates, the Drain3 parser state
   and the resume checkpoint are committed together, so template IDs stay stable across
   restarts and a crash never leaves a half-written batch.
@@ -170,6 +202,28 @@ validation), single runs:
 The first explanation includes loading the model into memory. All four answers passed
 the schema check. Their quality has not been scored yet.
 
+Guardrails on the full HDFS_v1 dataset, on the laptop:
+
+| Check | Result |
+|---|---|
+| Injection rules over all 47 templates | 0 flagged |
+| Injection rules over all 11,175,629 masked log lines | 0 flagged, 364.9 s |
+| SELECT-only role: write attempt / unmasked `content` column | both refused by PostgreSQL |
+| Answers that needed a retry or the fallback (3 blocks, 1 diff) | 0 of 4 |
+
+Explanation cache, top 3 flagged test blocks of the random forest run, explained twice
+(end-to-end time per block, including MCP tool calls, retrieval and Presidio):
+
+| Run | Block 1 | Block 2 | Block 3 |
+|---|---|---|---|
+| First run | 92.7 s (model, includes loading it) | 21.4 s (model) | 1.8 s (cache: same templates and counts as block 2) |
+| Second run | 4.7 s (cache) | 1.8 s (cache) | 2.0 s (cache) |
+
+Six explanations took 2 model calls; 4 of them came from the cache. With the prompt that
+explains what a template is, the deploy-diff summary at the top suggested time describes
+"error message patterns" and block serving problems instead of an issue with a
+deployed template.
+
 ## Run it
 
 Prerequisites (Windows): WSL 2, Docker Desktop, uv and Git. Run from PowerShell in the
@@ -241,11 +295,29 @@ uv run --env-file .env log-agent-explain list                   # saved explanat
 `log-agent-diff run` asks the model for the diff summary automatically (add `--no-explain`
 to skip it). Add `--stdio` to any agent command to run the MCP server as a subprocess
 instead of in-process. Explanations are stored in schema `agent` (`explanations`, next to
-`runbook_chunks`). The MCP server on its own, for any MCP client:
+`runbook_chunks`, `explanation_cache`). Add `--no-cache` to always ask the model. Every
+printed explanation says where it came from (model, cache or fallback), how many model
+calls it took, why earlier answers were rejected and which log lines were withheld.
+The MCP server on its own, for any MCP client:
 
 ```
 uv run --env-file .env log-agent-mcp
 ```
+
+Guardrails (set `READONLY_PASSWORD` in `.env` first; time limits, retries and the
+cache switch are also set there):
+
+```
+uv run --env-file .env log-agent-guard reader-role     # create the SELECT-only role, grant read access
+uv run --env-file .env log-agent-guard check-reader    # prove it can read but not write
+uv run --env-file .env log-agent-guard scan            # injection rules over all templates
+uv run --env-file .env log-agent-guard scan --lines    # ... and over every masked log line
+uv run --env-file .env log-agent-guard cache           # cache entries, hits, share served from it
+```
+
+Run `reader-role` again after a schema is created for the first time (for example the
+first `dbt build` or the first detection run); tables rebuilt later in a known schema
+are covered automatically.
 
 Parameters derived from the final templates (dbt view `line_params`, unmasked values,
 for operators only) and the number of lines whose stored parameters lag them:
@@ -271,8 +343,8 @@ uv run --env-file .env pytest -m integration     # Postgres, Ollama and Redpanda
 uv run --env-file .env pytest -m e2e             # ingest -> dbt -> detection, deploy-diff and the agent
 ```
 
-GitHub Actions runs lint and unit tests, then starts the same docker compose stack and
-runs the integration and end-to-end tests.
+GitHub Actions runs lint and unit tests, then starts the same docker compose stack,
+creates and checks the SELECT-only role, and runs the integration and end-to-end tests.
 
 ## Limitations
 
@@ -308,8 +380,23 @@ runs the integration and end-to-end tests.
 - The runbooks are general HDFS guidance written for this project, not an operator's
   real runbooks, and they cover eight failure types. Anything outside them gets an
   answer from the model's own knowledge, which a 1.7B model may get wrong.
-- The quality of the explanations is not measured yet. An answer that fails the schema
-  stops with an error; there is no retry or template fallback yet.
+- The quality of the explanations is not measured yet.
+- The injection rules are regular expressions for common phrasings. They do not catch
+  every possible attack (for example instructions in another language or spread over
+  several lines), which is why delimiters, read-only access and answer checks stay in
+  place as further layers.
+- The fallback answer states the facts and the closest runbook but never a cause, so it
+  is less useful than a model answer. A deploy-diff explained by the fallback keeps no
+  summary, so it can be explained again once the model answers.
+- A small model can copy wording from the example answer in the prompt. The example is
+  about a different incident and marked as not to be copied, but this has not been
+  measured yet. The prompt-size warning uses a rough estimate (3 characters per token),
+  not the model's own token count.
+- Cached answers are reused for blocks with the same template counts even when their
+  timestamps differ, so a cached answer may describe the timing of the first block.
+- A model or tool call that hits its time limit is abandoned, but the work behind it is
+  not interrupted: Ollama finishes the generation in the background, and a database
+  query runs until the statement timeout cancels it.
 - A 1.7B model on a CPU takes tens of seconds per explanation, and every deploy-diff run
   waits for one unless `--no-explain` is used.
 - Presidio uses spaCy's small English model, which tagged log words as person names

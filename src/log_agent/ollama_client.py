@@ -33,20 +33,29 @@ def generate_json(
     prompt: str,
     timeout: float = 300.0,
     schema: dict[str, Any] | None = None,
+    temperature: float = 0.0,
+    num_ctx: int | None = None,
+    think: bool = False,
 ) -> dict[str, Any]:
     """Ask the model for a JSON object and return it parsed.
 
     With a JSON schema, Ollama constrains the output to that schema (structured outputs);
     without one it only forces valid JSON. think=False turns off the reasoning trace on
-    models that have one (such as qwen3), so the response holds only the JSON.
+    models that have one (such as qwen3); with think=True the trace is returned in a
+    separate field and the response still holds only the JSON. num_ctx sets the model's
+    context window explicitly: a prompt longer than the window is cut by Ollama without
+    an error, so it is not left to the server's default.
     """
+    options: dict[str, Any] = {"temperature": temperature}
+    if num_ctx:
+        options["num_ctx"] = num_ctx
     payload = {
         "model": model,
         "prompt": prompt,
         "format": schema if schema is not None else "json",
         "stream": False,
-        "think": False,
-        "options": {"temperature": 0},
+        "think": think,
+        "options": options,
     }
     data = _post(host, "/api/generate", payload, timeout)
     return json.loads(data["response"])

@@ -4,8 +4,10 @@ Run it on its own over stdio (for any MCP client, for example MCP Inspector):
     uv run --env-file .env log-agent-mcp
 
 The agent connects to the same server object in-process by default, or over stdio with
-`log-agent-explain ... --stdio`. Every tool opens a read-only database connection
-(default_transaction_read_only=on) and is marked readOnlyHint, so no tool can change data.
+`log-agent-explain ... --stdio`. Every tool connects as the SELECT-only reader role when
+READONLY_PASSWORD is set (see `log-agent-guard reader-role`), always inside read-only
+transactions (default_transaction_read_only=on) with a statement timeout, and is marked
+readOnlyHint, so no tool can change data and no query can run for ever.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
+import anyio
 import psycopg
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -40,7 +43,9 @@ TOOL_NAMES = (
 
 def ollama_embedder(settings: Settings) -> EmbedFn:
     def embed(texts: list[str]) -> list[list[float]]:
-        return ollama_client.embed(settings.ollama_host, settings.embed_model, texts)
+        return ollama_client.embed(
+            settings.ollama_host, settings.embed_model, texts, timeout=settings.embed_timeout_s
+        )
 
     return embed
 
@@ -48,9 +53,14 @@ def ollama_embedder(settings: Settings) -> EmbedFn:
 def build_server(
     settings: Settings | None = None,
     embed: EmbedFn | None = None,
-    connect: Callable[[str], psycopg.Connection] = db.connect_readonly,
+    connect: Callable[[str], psycopg.Connection] | None = None,
 ) -> MCPServer:
     s = settings or load_settings()
+    if connect is None:
+
+        def connect(url: str) -> psycopg.Connection:
+            return db.connect_readonly(url, s.db_statement_timeout_ms)
+
     embed_fn = embed or ollama_embedder(s)
     server = MCPServer(
         "log-agent",
@@ -60,45 +70,51 @@ def build_server(
 
     def readonly(fn: Callable[..., Any]) -> Callable[..., Any]:
         """Open a read-only connection per call and turn expected failures into tool
-        errors with a readable message."""
+        errors with a readable message. The blocking database work runs in a worker
+        thread, so the server stays responsive and a caller's time limit can fire."""
+
+        def blocking(*args, **kwargs):
+            try:
+                with connect(s.reader_url) as conn:
+                    return fn(conn, *args, **kwargs)
+            except (LookupError, ValueError, RuntimeError, OSError, psycopg.Error) as exc:
+                raise ToolError(str(exc)) from exc
 
         @functools.wraps(fn)
-        def wrapper(*args, **kwargs):
-            try:
-                with connect(s.database_url) as conn:
-                    return fn(conn, *args, **kwargs)
-            except (LookupError, ValueError, RuntimeError, psycopg.Error) as exc:
-                raise ToolError(str(exc)) from exc
+        async def wrapper(*args, **kwargs):
+            return await anyio.to_thread.run_sync(functools.partial(blocking, *args, **kwargs))
 
         return wrapper
 
     @server.tool(annotations=READ_ONLY)
-    def list_anomalies(
+    async def list_anomalies(
         run_id: str | None = None, model: str = "random_forest", limit: int = 10
     ) -> dict:
         """Highest-scoring flagged test blocks of a detection run (default: newest run
         of the given model)."""
-        return readonly(tools.list_anomalies)(s.detection_schema, run_id, model, limit)
+        return await readonly(tools.list_anomalies)(s.detection_schema, run_id, model, limit)
 
     @server.tool(annotations=READ_ONLY)
-    def get_anomaly(block_id: str, run_id: str | None = None) -> dict:
+    async def get_anomaly(block_id: str, run_id: str | None = None) -> dict:
         """Detection result for a flagged block: model, score, threshold and the run's
         test metrics."""
-        return readonly(tools.get_anomaly)(s.detection_schema, block_id, run_id)
+        return await readonly(tools.get_anomaly)(s.detection_schema, block_id, run_id)
 
     @server.tool(annotations=READ_ONLY)
-    def get_block_sequence(block_id: str, max_lines: int = 40) -> dict:
+    async def get_block_sequence(block_id: str, max_lines: int = 40) -> dict:
         """All events of an HDFS block in log order: per-template counts and the first
         masked lines."""
-        return readonly(tools.get_block_sequence)(s.raw_schema, s.dbt_schema, block_id, max_lines)
+        return await readonly(tools.get_block_sequence)(
+            s.raw_schema, s.dbt_schema, block_id, max_lines
+        )
 
     @server.tool(annotations=READ_ONLY)
-    def get_template(template_id: int) -> dict:
+    async def get_template(template_id: int) -> dict:
         """A Drain3 template with its line count, levels, error flag and example lines."""
-        return readonly(tools.get_template)(s.raw_schema, s.dbt_schema, template_id)
+        return await readonly(tools.get_template)(s.raw_schema, s.dbt_schema, template_id)
 
     @server.tool(annotations=READ_ONLY)
-    def run_deploy_diff(
+    async def run_deploy_diff(
         at: str,
         before_minutes: int = 60,
         after_minutes: int = 60,
@@ -107,19 +123,21 @@ def build_server(
     ) -> dict:
         """Compare error templates before and after a (simulated) deploy time such as
         '2008-11-10 21:00'. Computes the diff without saving it."""
-        return readonly(tools.run_deploy_diff)(
+        return await readonly(tools.run_deploy_diff)(
             s.dbt_schema, at, before_minutes, after_minutes, spike_ratio, min_count
         )
 
     @server.tool(annotations=READ_ONLY)
-    def get_deploy_diff(diff_id: str) -> dict:
+    async def get_deploy_diff(diff_id: str) -> dict:
         """A saved deploy-diff with its changed error templates."""
-        return readonly(tools.get_deploy_diff)(s.diff_schema, diff_id)
+        return await readonly(tools.get_deploy_diff)(s.diff_schema, diff_id)
 
     @server.tool(annotations=READ_ONLY)
-    def search_runbooks(query: str, k: int = 4) -> dict:
+    async def search_runbooks(query: str, k: int = 4) -> dict:
         """The k runbook sections closest to the query (vector search in pgvector)."""
-        return readonly(tools.search_runbooks)(s.agent_schema, query, embed_fn, s.embed_model, k)
+        return await readonly(tools.search_runbooks)(
+            s.agent_schema, query, embed_fn, s.embed_model, k
+        )
 
     return server
 

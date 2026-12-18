@@ -7,8 +7,9 @@
 -- as variable_positions() in the Python parser.
 --
 -- The values are NOT masked (they are the original IPs, block IDs and paths), so this
--- view is for operators only. The agent and its MCP tools never read it.
-{{ config(materialized='view') }}
+-- view is for operators only. The agent and its MCP tools never read it, and the
+-- SELECT-only reader role is denied it again after every rebuild (post-hook).
+{{ config(materialized='view', post_hook="{{ revoke_from_reader() }}") }}
 
 with lines as (
     select

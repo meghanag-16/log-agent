@@ -28,7 +28,8 @@ jobs:
 
   integration-e2e:
     # Starts the same docker compose stack used locally (Postgres + pgvector, Ollama, Redpanda),
-    # pulls both models, then runs the integration and end-to-end tests. Ollama runs on the CPU.
+    # pulls both models, creates the SELECT-only role, then runs the integration and
+    # end-to-end tests. Ollama runs on the CPU.
     needs: [lint, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -52,6 +53,11 @@ jobs:
             sleep 5
           done
           exit 1
+      - name: SELECT-only role for the agent
+        run: |
+          sed -i 's/^READONLY_PASSWORD=.*/READONLY_PASSWORD=ci-reader-password/' .env
+          uv run --env-file .env log-agent-guard reader-role
+          uv run --env-file .env log-agent-guard check-reader
       - name: Integration tests
         run: uv run --env-file .env pytest -m integration
       - name: End-to-end tests

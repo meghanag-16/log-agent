@@ -31,6 +31,18 @@ def check_postgres(s: Settings) -> tuple[bool, str]:
     return True, f"PostgreSQL {version}, pgvector {row[0]}"
 
 
+def check_reader(s: Settings) -> tuple[bool, str]:
+    """The SELECT-only role is optional; when it is configured it must be able to log in."""
+    if not s.readonly_database_url:
+        return True, "not set up (optional: set READONLY_PASSWORD, run log-agent-guard reader-role)"
+    try:
+        with psycopg.connect(s.readonly_database_url, connect_timeout=5) as conn:
+            ro = conn.execute("SHOW default_transaction_read_only").fetchone()[0]
+    except psycopg.Error as exc:
+        return False, f"cannot log in as the reader: {exc}"
+    return True, f"logs in, read-only by default: {ro}"
+
+
 def _get_json(url: str, timeout: float = 5.0) -> dict:
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -60,6 +72,7 @@ def main() -> int:
     s = load_settings()
     results = {
         "postgres": check_postgres(s),
+        "reader": check_reader(s),
         "ollama": check_ollama(s),
         "redpanda": check_redpanda(s),
     }

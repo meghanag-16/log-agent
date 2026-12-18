@@ -194,6 +194,8 @@ def explain_run(conn, s: Settings, diff_id, window: WindowSpec, args) -> None:
             print(f"explain it later with: log-agent-explain diff {diff_id}")
         return
     print("\n".join(service.format_result(result, eid)))
+    if diff_id and result.source == "fallback":
+        print(f"no model summary stored; explain it later with: log-agent-explain diff {diff_id}")
 
 
 def cmd_runs(args, s: Settings) -> int:

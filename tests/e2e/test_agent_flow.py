@@ -45,6 +45,10 @@ def test_agent_explains_a_flagged_block_and_a_diff(
     }
     for key, value in names.items():
         monkeypatch.setenv(key, value)  # also seen by the MCP server subprocess
+    # Throwaway schemas have no grants for the SELECT-only role, so use the main role
+    # (still inside read-only transactions).
+    monkeypatch.delenv("READONLY_PASSWORD", raising=False)
+    monkeypatch.delenv("READONLY_DATABASE_URL", raising=False)
     s = load_settings()
     try:
         res = dbtRunner().invoke(
@@ -88,7 +92,10 @@ def test_agent_explains_a_flagged_block_and_a_diff(
             ),
             (diff_id,),
         ).fetchone()[0]
-        assert summary == out.explanation.summary and summary.strip()
+        if out.source == "fallback":  # the model gave no valid answer: no summary stored
+            assert summary is None and out.problems
+        else:
+            assert summary == out.explanation.summary and summary.strip()
     finally:
         for name in list(names.values())[1:]:
             conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(name)))

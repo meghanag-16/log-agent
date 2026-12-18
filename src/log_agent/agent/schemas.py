@@ -33,6 +33,11 @@ class ExplanationError(RuntimeError):
     """The model answer was not valid JSON for the Explanation schema."""
 
 
+# Where an explanation came from: the model, the explanation cache, or the rule-based
+# fallback used when the model gave no valid answer in time.
+Source = Literal["model", "cache", "fallback"]
+
+
 @dataclass
 class AgentResult:
     kind: Literal["anomaly", "diff"]
@@ -46,3 +51,10 @@ class AgentResult:
     raw_output: dict[str, Any]
     run_id: uuid.UUID | None = None
     context: dict[str, Any] = field(default_factory=dict)
+    source: Source = "model"
+    attempts: int = 1  # model calls made (0 for a cache hit)
+    injection_flags: list[dict[str, Any]] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)  # why earlier answers were rejected
+    warnings: list[str] = field(default_factory=list)  # degraded steps, e.g. no runbooks
+    cache_key: str | None = None
+    cacheable: bool = False  # a model answer that passed every check, with no flags

@@ -27,7 +27,11 @@ from log_agent.mcp_server.server import build_server
 pytestmark = pytest.mark.integration
 
 FAILING = "blk_-4444444444444444444"
-ANSWER = {"summary": "s", "likely_cause": "c", "suggested_next_step": "n"}
+ANSWER = {
+    "summary": "A write pipeline for the block failed.",
+    "likely_cause": "A DataNode in the pipeline reset the connection.",
+    "suggested_next_step": "Check the DataNode logs around the failure.",
+}
 
 
 def _drop(conn, *schemas):
@@ -56,6 +60,7 @@ def loaded(ingest_schema, fixtures_dir, settings):
         detection_schema=f"{raw}_det",
         diff_schema=f"{raw}_diff",
         agent_schema=f"{raw}_agent",
+        readonly_database_url=None,  # throwaway schemas: the reader role has no grants there
     )
     agent_store.create_tables(conn, s.agent_schema)
     yield conn, s
@@ -162,7 +167,7 @@ def test_whole_agent_run_through_the_mcp_server(loaded, runbooks_dir, fake_embed
         ).format(sql.Identifier(s.agent_schema)),
         (eid,),
     ).fetchone()
-    assert row[:4] == ("anomaly", FAILING, run_id, "s")
+    assert row[:4] == ("anomaly", FAILING, run_id, ANSWER["summary"])
     assert row[4] == result.runbook_ids and len(row[5]) == 3
 
     with pytest.raises(ToolCallError, match="not flagged"):

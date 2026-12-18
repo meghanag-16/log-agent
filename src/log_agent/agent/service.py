@@ -2,6 +2,8 @@
 
 The agent reads through the read-only MCP tools; storing the explanation (and the
 summary of a deploy-diff) happens here, with the normal connection, after it returns.
+So does the write side of the explanation cache: a new model answer that passed every
+check is stored for reuse, and a cache hit is counted.
 """
 
 from __future__ import annotations
@@ -11,11 +13,13 @@ from typing import Any
 
 import psycopg
 
-from log_agent.agent import store
+from log_agent.agent import prompts, store
 from log_agent.agent.graph import LogAgent
 from log_agent.agent.schemas import AgentResult
 from log_agent.config import Settings
 from log_agent.deploy_diff import store as diff_store
+from log_agent.guardrails import cache
+from log_agent.guardrails.cache import template_ids
 
 
 def explain_anomaly(
@@ -29,8 +33,7 @@ def explain_anomaly(
     result = agent.explain_anomaly(block_id, run_id)
     if conn is None:
         return result, None
-    store.create_tables(conn, settings.agent_schema)
-    return result, store.save_explanation(conn, settings.agent_schema, result, settings.llm_model)
+    return result, _save(conn, settings, result)
 
 
 def explain_diff(
@@ -44,17 +47,40 @@ def explain_diff(
     result = agent.explain_diff(str(diff_id) if diff_id else None, window)
     if conn is None:
         return result, None
-    store.create_tables(conn, settings.agent_schema)
-    explanation_id = store.save_explanation(conn, settings.agent_schema, result, settings.llm_model)
-    if diff_id is not None:
+    explanation_id = _save(conn, settings, result)
+    # A fallback is not a model summary: the diff keeps no summary, so that
+    # `log-agent-explain diff <id>` can still fill it in once the model answers.
+    if diff_id is not None and result.source != "fallback":
         diff_store.set_summary(conn, settings.diff_schema, diff_id, result.explanation.summary)
     return result, explanation_id
+
+
+def _save(conn: psycopg.Connection, settings: Settings, result: AgentResult) -> uuid.UUID:
+    schema = settings.agent_schema
+    store.create_tables(conn, schema)
+    explanation_id = store.save_explanation(conn, schema, result, settings.llm_model)
+    if result.source == "cache" and result.cache_key:
+        cache.record_hit(conn, schema, result.cache_key)
+    elif result.cacheable and result.cache_key:
+        cache.put(
+            conn, schema, result.cache_key, result.kind, settings.llm_model,
+            prompts.PROMPT_VERSION, template_ids(result.kind, result.context),
+            result.explanation.model_dump(), result.runbook_ids,
+        )  # fmt: skip
+    return explanation_id
+
+
+SOURCE_NOTE = {
+    "model": "local model",
+    "cache": "explanation cache (same templates and counts as an earlier answer)",
+    "fallback": "rule-based fallback (the model gave no valid answer)",
+}
 
 
 def format_result(result: AgentResult, explanation_id: uuid.UUID | None) -> list[str]:
     e = result.explanation
     head = f"explanation {explanation_id}" if explanation_id else "explanation (not saved)"
-    return [
+    lines = [
         f"{head} for {result.kind} {result.target_id} ({result.latency_ms / 1000:.1f} s)",
         f"summary:        {e.summary}",
         f"likely cause:   {e.likely_cause}",
@@ -62,4 +88,15 @@ def format_result(result: AgentResult, explanation_id: uuid.UUID | None) -> list
         f"runbooks used:  {', '.join(result.runbook_ids) or '-'}",
         f"tools called:   {', '.join(result.tools_called)}",
         f"masked values:  {result.masked_entities} replaced by Presidio before the model call",
+        f"answer from:    {SOURCE_NOTE[result.source]}, model calls: {result.attempts}",
     ]
+    for problem in result.problems:
+        lines.append(f"rejected:       {problem}")
+    for flag in result.injection_flags:
+        lines.append(
+            f"FLAGGED:        {flag['where']} withheld ({', '.join(flag['rules'])}): "
+            f"{flag['text'][:120]}"
+        )
+    for warning in result.warnings:
+        lines.append(f"warning:        {warning}")
+    return lines

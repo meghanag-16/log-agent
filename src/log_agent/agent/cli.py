@@ -51,7 +51,7 @@ def cmd_index(args, s: Settings) -> int:
 
 
 def cmd_search(args, s: Settings) -> int:
-    with db.connect_readonly(s.database_url) as conn:
+    with db.connect_readonly(s.reader_url, s.db_statement_timeout_ms) as conn:
         hits = runbooks.search(
             conn, s.agent_schema, args.query, ollama_embedder(s), s.embed_model, args.k
         )
@@ -80,7 +80,7 @@ def cmd_eval(args, s: Settings) -> int:
     cases = load_eval_cases(args.cases)
     embed = ollama_embedder(s)
     ranked: list[list[str]] = []
-    with db.connect_readonly(s.database_url) as conn:
+    with db.connect_readonly(s.reader_url, s.db_statement_timeout_ms) as conn:
         for query, expected in cases:
             hits = runbooks.search(conn, s.agent_schema, query, embed, s.embed_model, k=12)
             ids = list(dict.fromkeys(h.runbook_id for h in hits))
@@ -96,6 +96,8 @@ def cmd_eval(args, s: Settings) -> int:
 
 
 def _agent(args, s: Settings) -> LogAgent:
+    if args.no_cache:
+        return LogAgent(s, stdio=args.stdio, k=args.k, cache=None)
     return LogAgent(s, stdio=args.stdio, k=args.k)
 
 
@@ -110,7 +112,7 @@ def cmd_anomaly(args, s: Settings) -> int:
 
 
 def cmd_top(args, s: Settings) -> int:
-    with db.connect_readonly(s.database_url) as ro:
+    with db.connect_readonly(s.reader_url, s.db_statement_timeout_ms) as ro:
         found = tools.list_anomalies(ro, s.detection_schema, None, args.model, args.n)
     if not found["blocks"]:
         print("no flagged test blocks in the newest run")
@@ -131,8 +133,10 @@ def cmd_diff(args, s: Settings) -> int:
     with db.connect(s.database_url) as conn:
         result, eid = service.explain_diff(None if args.no_save else conn, s, agent, args.diff_id)
     print("\n".join(service.format_result(result, eid)))
-    if eid:
+    if eid and result.source != "fallback":
         print(f"summary stored on diff {args.diff_id}")
+    elif eid:
+        print("no model answer, so the diff keeps no summary; run this command again later")
     return 0
 
 
@@ -144,15 +148,18 @@ def cmd_list(args, s: Settings) -> int:
         rows = conn.execute(
             sql.SQL(
                 "SELECT explanation_id, created_at, kind, target_id, llm_model, latency_ms, "
-                "summary FROM {}.explanations {} ORDER BY created_at DESC LIMIT %s"
+                "source, summary FROM {}.explanations {} ORDER BY created_at DESC LIMIT %s"
             ).format(sql.Identifier(s.agent_schema), where),
             params,
         ).fetchall()
     if not rows:
         print("no explanations yet; run: log-agent-explain top")
         return 0
-    for eid, created, kind, target, model, ms, summary in rows:
-        print(f"{eid}  {created:%Y-%m-%d %H:%M}  {kind:<7} {target}  {model}  {ms / 1000:.1f} s")
+    for eid, created, kind, target, model, ms, source, summary in rows:
+        print(
+            f"{eid}  {created:%Y-%m-%d %H:%M}  {kind:<7} {target}  {model}  "
+            f"{ms / 1000:.1f} s  {source}"
+        )
         print(f"    {summary}")
     return 0
 
@@ -181,6 +188,9 @@ def build_parser() -> argparse.ArgumentParser:
             "--stdio", action="store_true", help="run the MCP server as a subprocess over stdio"
         )
         sp.add_argument("--no-save", action="store_true", help="print only, do not store")
+        sp.add_argument(
+            "--no-cache", action="store_true", help="always ask the model, ignore the cache"
+        )
 
     an = sub.add_parser("anomaly", help="explain one flagged block")
     an.add_argument("block_id")

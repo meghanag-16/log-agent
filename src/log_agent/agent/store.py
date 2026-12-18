@@ -2,7 +2,10 @@
 
 runbook_chunks holds every runbook section with its embedding (pgvector), and
 explanations holds every structured answer the agent produced, for an anomalous block
-or a deploy-diff. The agent itself only reads; the command line writes these tables.
+or a deploy-diff, with where it came from (model, cache or fallback), the model calls it
+took and any log lines withheld as injected instructions. explanation_cache holds the
+reusable answers (log_agent.guardrails.cache). The agent itself only reads; the command
+line writes these tables.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import psycopg
 from psycopg import sql
 
 from log_agent.agent.schemas import AgentResult
+from log_agent.guardrails import cache
 
 _DDL = """
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -53,6 +57,15 @@ CREATE TABLE IF NOT EXISTS {schema}.explanations (
     raw_output          jsonb       NOT NULL
 );
 
+-- Guardrail columns, added in place so existing tables keep their rows.
+ALTER TABLE {schema}.explanations
+    ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'model'
+        CHECK (source IN ('model', 'cache', 'fallback')),
+    ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS injection_flags jsonb NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS problems text[] NOT NULL DEFAULT '{{}}',
+    ADD COLUMN IF NOT EXISTS cache_key text;
+
 CREATE INDEX IF NOT EXISTS explanations_target_idx
     ON {schema}.explanations (kind, target_id, created_at DESC);
 """
@@ -61,6 +74,7 @@ CREATE INDEX IF NOT EXISTS explanations_target_idx
 def create_tables(conn: psycopg.Connection, schema: str) -> None:
     with conn.transaction():
         conn.execute(sql.SQL(_DDL).format(schema=sql.Identifier(schema)))
+    cache.create_tables(conn, schema)
 
 
 def vector_literal(values: Sequence[float]) -> str:
@@ -81,14 +95,18 @@ def save_explanation(
             sql.SQL(
                 "INSERT INTO {}.explanations (explanation_id, kind, target_id, run_id, "
                 "llm_model, summary, likely_cause, suggested_next_step, runbook_ids, "
-                "tools_called, masked_entities, prompt_chars, latency_ms, raw_output) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                "tools_called, masked_entities, prompt_chars, latency_ms, raw_output, source, "
+                "attempts, injection_flags, problems, cache_key) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                "%s, %s, %s, %s, %s)"
             ).format(sql.Identifier(schema)),
             (
                 explanation_id, result.kind, result.target_id, result.run_id, llm_model,
                 e.summary, e.likely_cause, e.suggested_next_step, result.runbook_ids,
                 result.tools_called, result.masked_entities, result.prompt_chars,
-                result.latency_ms, json.dumps(result.raw_output),
+                result.latency_ms, json.dumps(result.raw_output), result.source,
+                result.attempts, json.dumps(result.injection_flags), result.problems,
+                result.cache_key,
             ),
         )  # fmt: skip
     return explanation_id
