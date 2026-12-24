@@ -9,7 +9,6 @@ from log_agent.config import load_settings
 from log_agent.guardrails import fallback, injection
 from log_agent.guardrails.answer_checks import check_answer
 from log_agent.guardrails.cache import cache_key, template_ids
-from log_agent.guardrails.cli import build_parser
 from log_agent.masking.regex_masker import mask_text
 
 MALICIOUS = [
@@ -242,16 +241,6 @@ def test_guardrail_settings(monkeypatch):
     s = load_settings()
     assert s.reader_url.startswith("postgresql://logagent_reader:r%40d@")
     assert not s.explanation_cache and s.llm_timeout_s == 30.0
-
-
-def test_guard_parser():
-    p = build_parser()
-    assert p.parse_args(["scan", "--lines", "--max-lines", "5"]).max_lines == 5
-    assert p.parse_args(["reader-role"]).command == "reader-role"
-    names = p.parse_args(["names", "--max-lines", "100", "--top", "5"])
-    assert (names.max_lines, names.top) == (100, 5)
-    with pytest.raises(SystemExit):
-        p.parse_args(["drop-everything"])
 
 
 def test_model_timeout_becomes_model_unavailable(monkeypatch):

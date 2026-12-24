@@ -1,0 +1,71 @@
+"""Fixed time windows: how many lines, errors and new patterns each stretch of a log has.
+
+The windows are the ones dbt builds for the stored datasets (dbt/models/features/windows.sql):
+they start at whole multiples of the window length counted from 1 January 2000. A log
+without any times is cut every LINES_PER_WINDOW lines instead.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+ORIGIN = datetime(2000, 1, 1)
+LINES_PER_WINDOW = 1000
+
+
+@dataclass
+class Window:
+    start: datetime | None  # None in a log without times
+    first_line: int
+    last_line: int
+    n_lines: int = 0
+    n_errors: int = 0
+    n_new_patterns: int = 0  # patterns never seen before in this log
+    counts: Counter[int] = field(default_factory=Counter)  # lines per pattern id
+
+    def as_dict(self) -> dict[str, Any]:
+        out = {k: v for k, v in self.__dict__.items() if k != "counts"}
+        return out | {"start": self.start.isoformat(sep=" ") if self.start else None}
+
+
+def window_start(ts: datetime, minutes: int) -> datetime:
+    size = timedelta(minutes=minutes)
+    return ORIGIN + (ts - ORIGIN) // size * size
+
+
+class WindowCounter:
+    def __init__(self, minutes: int = 1) -> None:
+        if minutes < 1:
+            raise ValueError("a window must be at least 1 minute long")
+        self.minutes = minutes
+        self._windows: dict[datetime | int, Window] = {}
+        self._seen: set[int] = set()
+        self._untimed = 0
+
+    def add(self, line_no: int, ts: datetime | None, pattern: int, is_error: bool) -> None:
+        if ts is None:
+            key: datetime | int = self._untimed // LINES_PER_WINDOW
+            self._untimed += 1
+        else:
+            key = window_start(ts, self.minutes)
+        w = self._windows.get(key)
+        if w is None:
+            w = self._windows[key] = Window(None if ts is None else key, line_no, line_no)
+        w.first_line, w.last_line = min(w.first_line, line_no), max(w.last_line, line_no)
+        w.n_lines += 1
+        w.n_errors += is_error
+        w.counts[pattern] += 1
+        if pattern not in self._seen:
+            self._seen.add(pattern)
+            w.n_new_patterns += 1
+
+    def windows(self) -> list[Window]:
+        """Windows in time order; those without lines are left out. Lines before the first
+        time in a log (a banner) belong to no window, as in dbt."""
+        timed = [w for w in self._windows.values() if w.start is not None]
+        if timed:
+            return sorted(timed, key=lambda w: w.start)
+        return list(self._windows.values())

@@ -21,6 +21,7 @@ from log_agent.detection.models import (
     train_isolation_forest,
     train_random_forest,
 )
+from log_agent.ingestion.datasets import SERVED_DATASET
 
 
 @dataclass
@@ -56,7 +57,7 @@ def run_detection(
     log=print,
 ) -> list[RunResult]:
     store.create_tables(conn, detection_schema)
-    data = load_block_data(conn, dbt_schema, split)
+    data = load_block_data(conn, dbt_schema, split, SERVED_DATASET)
     is_train = data.is_train
     y = data.is_anomaly
     if is_train.all() or not is_train.any():

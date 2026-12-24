@@ -18,7 +18,7 @@ from psycopg import sql
 from log_agent.deploy_diff import store
 from log_agent.deploy_diff.suggest import suggest
 from log_agent.deploy_diff.windows import WindowSpec, data_range, run_diff
-from log_agent.ingestion.batch import run_batch
+from log_agent.ingestion.batch import ingest
 from log_agent.ingestion.labels import load_labels
 
 pytestmark = pytest.mark.e2e
@@ -49,7 +49,7 @@ def deploy_log(tmp_path, fixtures_dir):
                 ss = (30 * k + i) % 60
                 lines.append(f"081110 {hh:02d}{mm:02d}{ss:02d} 100 {body.replace(old, new)}")
             labels.append(f"{new},{'Anomaly' if fails else 'Normal'}")
-    log_path, label_path = tmp_path / "deploy.log", tmp_path / "deploy_labels.csv"
+    log_path, label_path = tmp_path / "deploy.log", tmp_path / "anomaly_label.csv"
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     label_path.write_text("\n".join(labels) + "\n", encoding="utf-8")
     return log_path, label_path
@@ -58,8 +58,8 @@ def deploy_log(tmp_path, fixtures_dir):
 def test_ingest_build_suggest_and_diff(ingest_schema, deploy_log, monkeypatch, tmp_path):
     conn, schema = ingest_schema
     log_path, label_path = deploy_log
-    run_batch(conn, schema, log_path, log_path.name, log=lambda *_: None)
-    load_labels(conn, schema, label_path)
+    ingest(conn, schema, "HDFS_v1", log_path, log=lambda *_: None)
+    load_labels(conn, schema, "HDFS_v1", label_path.parent)
 
     analytics, saved = f"{schema}_analytics", f"{schema}_diff"
     monkeypatch.setenv("RAW_SCHEMA", schema)

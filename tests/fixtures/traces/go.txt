@@ -1,0 +1,8 @@
+panic: runtime error: index out of range [5] with length 2
+
+goroutine 1 [running]:
+main.get(...)
+	/tmp/crashes/main.go:3
+main.main()
+	/tmp/crashes/main.go:4 +0x18
+exit status 2

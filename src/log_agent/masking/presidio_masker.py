@@ -81,8 +81,8 @@ class PresidioMasker:
         )
         self._analyzer = AnalyzerEngine(nlp_engine=provider.create_engine())
         # The built-in email recognizer validates domains with tldextract, which downloads
-        # the public suffix list from the internet on first use. That breaks the
-        # "nothing leaves the machine" rule, so the shared EMAIL_ADDRESS pattern replaces it.
+        # the public suffix list from the internet on first use (a network call during
+        # masking), so the shared EMAIL_ADDRESS pattern replaces it.
         self._analyzer.registry.remove_recognizer("EmailRecognizer")
         for p in PATTERNS:
             self._analyzer.registry.add_recognizer(

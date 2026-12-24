@@ -25,8 +25,8 @@ from psycopg import sql
 
 # Columns of raw_logs the reader may see. content and params hold the original values.
 RAW_LOGS_READABLE = (
-    "source", "line_no", "ts", "pid", "level", "component", "content_masked", "template_id",
-    "ingested_at",
+    "dataset", "source", "line_no", "ts", "pid", "level", "component", "label",
+    "content_masked", "template_id", "ingested_at",
 )  # fmt: skip
 UNMASKED_VIEWS = ("line_params",)  # in the dbt schema
 

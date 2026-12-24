@@ -75,15 +75,16 @@ def cmd_check_reader(args, s: Settings) -> int:
 def cmd_scan(args, s: Settings) -> int:
     with db.connect_readonly(s.reader_url, 0) as conn:
         templates = conn.execute(
-            sql.SQL("SELECT template_id, template FROM {}.templates ORDER BY template_id").format(
-                sql.Identifier(s.raw_schema)
-            )
+            sql.SQL(
+                "SELECT dataset, template_id, template FROM {}.templates "
+                "ORDER BY dataset, template_id"
+            ).format(sql.Identifier(s.raw_schema))
         ).fetchall()
-        flagged = [(tid, t, injection.scan(t)) for tid, t in templates]
-        flagged = [f for f in flagged if f[2]]
+        flagged = [(ds, tid, t, injection.scan(t)) for ds, tid, t in templates]
+        flagged = [f for f in flagged if f[3]]
         print(f"templates: {len(templates)} checked, {len(flagged)} flagged")
-        for tid, text, rules in flagged:
-            print(f"  template {tid} ({', '.join(rules)}): {text[:150]}")
+        for ds, tid, text, rules in flagged:
+            print(f"  {ds} template {tid} ({', '.join(rules)}): {text[:150]}")
         if not args.lines:
             return 0
         started = time.perf_counter()
@@ -95,8 +96,8 @@ def cmd_scan(args, s: Settings) -> int:
             cur.itersize = 20_000
             cur.execute(
                 sql.SQL(
-                    "SELECT source, line_no, content_masked FROM {}.raw_logs "
-                    "ORDER BY source, line_no {}"
+                    "SELECT dataset || '/' || source, line_no, content_masked FROM {}.raw_logs "
+                    "ORDER BY dataset, source, line_no {}"
                 ).format(sql.Identifier(s.raw_schema), limit)
             )
             for source, line_no, text in cur:
@@ -118,10 +119,10 @@ def cmd_scan(args, s: Settings) -> int:
 
 _NAMES_SQL = """
 WITH lines AS (
-    SELECT regexp_split_to_array(trim(l.content_masked), '\\s+') AS tokens,
+    SELECT l.dataset, regexp_split_to_array(trim(l.content_masked), '\\s+') AS tokens,
            string_to_array(t.template, ' ') AS template_tokens
     FROM {raw}.raw_logs AS l
-    JOIN {raw}.templates AS t ON t.template_id = l.template_id
+    JOIN {raw}.templates AS t ON t.dataset = l.dataset AND t.template_id = l.template_id
     {limit}
 )
 SELECT msg.token, count(*) AS n
@@ -135,7 +136,8 @@ WHERE msg.pos = tpl.pos
   AND msg.token <> ALL({known})
   AND NOT EXISTS (
       SELECT 1 FROM {raw}.templates AS t2
-      WHERE msg.token = ANY(regexp_split_to_array(t2.template, '[^A-Za-z]+'))
+      WHERE t2.dataset = lines.dataset
+        AND msg.token = ANY(regexp_split_to_array(t2.template, '[^A-Za-z]+'))
   )
 GROUP BY msg.token
 ORDER BY n DESC, msg.token
@@ -146,7 +148,9 @@ def cmd_names(args, s: Settings) -> int:
     """Which slot values the name rule would mask, over the masked log lines."""
     limit = sql.SQL("")
     if args.max_lines:
-        limit = sql.SQL("ORDER BY l.source, l.line_no LIMIT {}").format(sql.Literal(args.max_lines))
+        limit = sql.SQL("ORDER BY l.dataset, l.source, l.line_no LIMIT {}").format(
+            sql.Literal(args.max_lines)
+        )
     query = sql.SQL(_NAMES_SQL).format(
         raw=sql.Identifier(s.raw_schema),
         limit=limit,

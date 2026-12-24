@@ -4,7 +4,7 @@ import pytest
 from psycopg import sql
 
 from log_agent.guardrails.cli import _NAMES_SQL
-from log_agent.ingestion.batch import run_batch
+from log_agent.ingestion.batch import ingest
 from log_agent.masking.name_slots import KNOWN_LOG_WORDS, NAME_SHAPE_SQL
 
 pytestmark = pytest.mark.integration
@@ -24,7 +24,7 @@ def test_names_query_counts_name_shaped_slot_values(ingest_schema, tmp_path):
     conn, schema = ingest_schema
     log = tmp_path / "names.log"
     log.write_text("\n".join(LINES) + "\n", encoding="utf-8")
-    run_batch(conn, schema, log, "n", log=lambda *_: None)
+    ingest(conn, schema, "HDFS_v1", log, log=lambda *_: None)
     query = sql.SQL(_NAMES_SQL).format(
         raw=sql.Identifier(schema),
         limit=sql.SQL(""),

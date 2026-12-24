@@ -18,6 +18,8 @@ from datetime import datetime
 import psycopg
 from psycopg import sql
 
+from log_agent.ingestion.datasets import SERVED_DATASET
+
 
 @dataclass(frozen=True)
 class Candidate:
@@ -79,6 +81,7 @@ def load_candidates(
                 row_number() OVER (ORDER BY minute) AS rn,
                 count(*) OVER () AS n_minutes
             FROM {d}.minute_totals
+            WHERE dataset = %s
             WINDOW
                 prev AS (ORDER BY minute ROWS BETWEEN {before} PRECEDING AND 1 PRECEDING),
                 next AS (ORDER BY minute ROWS BETWEEN CURRENT ROW AND {after_last} FOLLOWING)
@@ -94,7 +97,7 @@ def load_candidates(
         """
     ).format(d=sql.Identifier(dbt_schema), before=before, after_last=after_last)
     try:
-        rows = conn.execute(query, (min_error_lines,)).fetchall()
+        rows = conn.execute(query, (SERVED_DATASET, min_error_lines)).fetchall()
     except psycopg.errors.UndefinedTable as exc:
         raise RuntimeError(
             f"{dbt_schema}.minute_totals does not exist; run dbt build first"

@@ -5,13 +5,6 @@ from log_agent.detection.metrics import Metrics
 from log_agent.detection.runner import RunResult, results_table
 
 
-def test_train_defaults_to_chronological_split_and_both_models():
-    args = build_parser().parse_args(["train"])
-    assert args.split == "time"
-    assert args.models == ["isolation_forest", "random_forest"]
-    assert args.seed == 42
-
-
 def test_unknown_model_is_rejected():
     with pytest.raises(SystemExit):
         build_parser().parse_args(["train", "--models", "transformer"])

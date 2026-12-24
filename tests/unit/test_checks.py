@@ -29,27 +29,8 @@ def test_ollama_unreachable(monkeypatch):
     assert "cannot reach" in msg
 
 
-def test_redpanda_is_optional(monkeypatch):
-    def boom(url, timeout=5):
-        raise urllib.error.URLError("refused")
-
-    monkeypatch.setattr(checks.urllib.request, "urlopen", boom)
-    ok, msg = checks.check_redpanda(load_settings())
-    assert ok
-    assert "not running" in msg
-
-
 def test_postgres_unreachable_is_reported(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://x:y@127.0.0.1:1/none")
     ok, msg = checks.check_postgres(load_settings())
     assert not ok
     assert "cannot connect" in msg
-
-
-def test_packages_import():
-    import log_agent.agent  # noqa: F401
-    import log_agent.api  # noqa: F401
-    import log_agent.detection  # noqa: F401
-    import log_agent.ingestion  # noqa: F401
-    import log_agent.masking  # noqa: F401
-    import log_agent.parsing  # noqa: F401

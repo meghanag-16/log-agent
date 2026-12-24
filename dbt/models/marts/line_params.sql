@@ -13,19 +13,22 @@
 
 with lines as (
     select
+        l.dataset,
         l.source,
         l.line_no,
         l.template_id,
         l.params as stored_params,
-        regexp_split_to_array(trim(l.content), '\s+') as tokens,
+        {{ tokens('l.content') }} as tokens,
         string_to_array(t.template, ' ') as template_tokens
     from {{ source('raw', 'raw_logs') }} as l
     inner join {{ source('raw', 'templates') }} as t
-        on t.template_id = l.template_id
+        on t.dataset = l.dataset and t.template_id = l.template_id
+    where {{ in_scope('l.dataset') }}
 ),
 
 derived as (
     select
+        dataset,
         source,
         line_no,
         template_id,
@@ -42,6 +45,7 @@ derived as (
 )
 
 select
+    dataset,
     source,
     line_no,
     template_id,

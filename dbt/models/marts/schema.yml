@@ -1,20 +1,29 @@
 version: 2
 
 models:
-  - name: block_sequences
-    description: Ordered template ids per HDFS block, with the label from anomaly_label.csv.
+  - name: session_sequences
+    description: Ordered template ids per session, with its label where the dataset has one.
     columns:
-      - name: block_id
-        data_tests: [unique, not_null]
       - name: template_ids
         data_tests: [not_null]
       - name: n_events
         data_tests: [not_null]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [dataset, session_id]
+  - name: template_levels
+    description: Lines per template and log level, and whether they count as errors.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [dataset, template_id, level]
   - name: log_templates
-    description: Drain3 templates with line counts and log levels.
-    columns:
-      - name: template_id
-        data_tests: [unique, not_null]
+    description: Drain3 templates per dataset with line counts and log levels.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [dataset, template_id]
   - name: line_params
     description: >
       Parameters of every log line derived from its final Drain3 template (unmasked,

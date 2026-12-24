@@ -1,19 +1,19 @@
-"""Downloads HDFS_v1 from Zenodo (the link in the Loghub README) and extracts two files.
+"""Downloads a Loghub archive from Zenodo and extracts it into data/raw/<dataset>/.
 
-Only HDFS.log and anomaly_label.csv are needed. They are found by file name anywhere
-inside the archive and written by name only, so paths inside the zip cannot escape
-the target folder.
+Paths inside an archive are rebuilt from their plain parts, so a member like "../../x" or
+"/etc/x" can never be written outside the target folder.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 import urllib.request
 import zipfile
-from pathlib import Path
+import zlib
+from pathlib import Path, PurePosixPath
 
-HDFS_V1_URL = "https://zenodo.org/records/8196385/files/HDFS_v1.zip?download=1"
-WANTED = ("HDFS.log", "anomaly_label.csv")
+MANIFEST = "manifest.json"
 
 
 def download(url: str, dest: Path, log=print, chunk: int = 1 << 20) -> Path:
@@ -33,25 +33,51 @@ def download(url: str, dest: Path, log=print, chunk: int = 1 << 20) -> Path:
                 pct = f" ({done / total:.0%})" if total else ""
                 log(f"downloaded {done / 2**20:,.0f} MiB{pct}")
                 next_report = done + 100 * 2**20
+    if total and done != total:
+        # The server closed the connection early; keeping the file would look complete.
+        partial.unlink()
+        raise OSError(
+            f"download of {dest.name} stopped at {done / 2**20:,.0f} of "
+            f"{total / 2**20:,.0f} MiB; run the command again"
+        )
     partial.replace(dest)  # only a complete file gets the final name
     return dest
 
 
-def extract(zip_path: Path, out_dir: Path, wanted: tuple[str, ...] = WANTED) -> dict[str, Path]:
+def safe_relative(name: str) -> Path | None:
+    """The member path without empty, '.', '..' or drive parts; None if nothing is left."""
+    parts = [
+        p
+        for p in PurePosixPath(name.replace("\\", "/")).parts
+        if p not in ("", ".", "..", "/") and not p.endswith(":")
+    ]
+    return Path(*parts) if parts else None
+
+
+def extract(archive: Path, out_dir: Path, log=print) -> list[dict]:
+    """Extract every file; returns the manifest entries (also written to manifest.json)."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    found: dict[str, Path] = {}
-    with zipfile.ZipFile(zip_path) as zf:
-        for info in zf.infolist():
-            name = Path(info.filename).name
-            if info.is_dir() or name not in wanted or name in found:
-                continue
-            target = out_dir / name
-            found[name] = target
-            if target.exists() and target.stat().st_size == info.file_size:
-                continue  # already extracted
-            with zf.open(info) as src, target.open("wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
-    missing = [w for w in wanted if w not in found]
-    if missing:
-        raise FileNotFoundError(f"not found in {zip_path}: {', '.join(missing)}")
-    return found
+    manifest_path = out_dir / MANIFEST
+    if manifest_path.exists():
+        log(f"{out_dir} already extracted (delete {MANIFEST} to extract again)")
+        return json.loads(manifest_path.read_text(encoding="utf-8"))["files"]
+    files: list[dict] = []
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            for member in zf.infolist():
+                rel = safe_relative(member.filename)
+                if rel is None or member.is_dir():
+                    continue
+                target = out_dir / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member) as src, target.open("wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                files.append({"path": rel.as_posix(), "bytes": target.stat().st_size})
+    except (EOFError, zipfile.BadZipFile, zlib.error) as exc:
+        raise ValueError(
+            f"{archive} is incomplete or damaged ({exc}); delete it and run the command again"
+        ) from exc
+    # Written last, so an interrupted extraction is done again.
+    manifest = {"archive": archive.name, "files": files}
+    manifest_path.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    return files

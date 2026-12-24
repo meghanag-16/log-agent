@@ -84,7 +84,7 @@ def synthetic_hdfs(tmp_path, fixtures_dir):
             second += 1
         labels.append(f"{new},{'Anomaly' if is_anomaly else 'Normal'}")
     log_path = tmp_path / "synthetic.log"
-    label_path = tmp_path / "synthetic_labels.csv"
+    label_path = tmp_path / "anomaly_label.csv"
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     label_path.write_text("\n".join(labels) + "\n", encoding="utf-8")
     return log_path, label_path, n_blocks, n_anomalies

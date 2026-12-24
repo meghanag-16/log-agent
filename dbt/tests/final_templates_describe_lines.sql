@@ -5,17 +5,18 @@
 -- keep the full build fast. Returns the lines that break it.
 with sample as (
     select
+        l.dataset,
         l.source,
         l.line_no,
-        regexp_split_to_array(trim(l.content_masked), '\s+') as tokens,
+        {{ tokens('l.content_masked') }} as tokens,
         string_to_array(t.template, ' ') as template_tokens
     from {{ source('raw', 'raw_logs') }} as l
     inner join {{ source('raw', 'templates') }} as t
-        on t.template_id = l.template_id
-    where l.line_no % 100 = 0
+        on t.dataset = l.dataset and t.template_id = l.template_id
+    where l.line_no % 100 = 0 and {{ in_scope('l.dataset') }}
 )
 
-select source, line_no
+select dataset, source, line_no
 from sample
 where cardinality(tokens) <> cardinality(template_tokens)
    or exists (

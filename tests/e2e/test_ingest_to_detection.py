@@ -10,7 +10,7 @@ from dbt.cli.main import dbtRunner
 from psycopg import sql
 
 from log_agent.detection.runner import run_detection
-from log_agent.ingestion.batch import run_batch
+from log_agent.ingestion.batch import ingest
 from log_agent.ingestion.labels import load_labels
 
 pytestmark = pytest.mark.e2e
@@ -21,8 +21,8 @@ DBT_DIR = Path(__file__).resolve().parents[2] / "dbt"
 def test_ingest_build_and_detect(ingest_schema, synthetic_hdfs, monkeypatch, tmp_path):
     conn, schema = ingest_schema
     log_path, label_path, n_blocks, n_anomalies = synthetic_hdfs
-    run_batch(conn, schema, log_path, log_path.name, log=lambda *_: None)
-    load_labels(conn, schema, label_path)
+    ingest(conn, schema, "HDFS_v1", log_path, log=lambda *_: None)
+    load_labels(conn, schema, "HDFS_v1", label_path.parent)
 
     analytics, detection = f"{schema}_analytics", f"{schema}_det"
     monkeypatch.setenv("RAW_SCHEMA", schema)
@@ -45,7 +45,7 @@ def test_ingest_build_and_detect(ingest_schema, synthetic_hdfs, monkeypatch, tmp
                 "SELECT count(*) FILTER (WHERE split_time = 'train'), "
                 "count(*) FILTER (WHERE split_time = 'test'), "
                 "max(first_ts) FILTER (WHERE split_time = 'train'), "
-                "min(first_ts) FILTER (WHERE split_time = 'test') FROM {}.block_splits"
+                "min(first_ts) FILTER (WHERE split_time = 'test') FROM {}.session_splits"
             ).format(a)
         ).fetchone()
         assert (n_train, n_test) == (n_blocks * 4 // 5, n_blocks // 5)

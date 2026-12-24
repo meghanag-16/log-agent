@@ -27,7 +27,7 @@ jobs:
         run: uv run pytest
 
   integration-e2e:
-    # Starts the same docker compose stack used locally (Postgres + pgvector, Ollama, Redpanda),
+    # Starts the same docker compose stack used locally (Postgres + pgvector, Ollama),
     # pulls both models, creates the SELECT-only role, then runs the integration and
     # end-to-end tests. Ollama runs on the CPU.
     needs: [lint, unit]
@@ -40,7 +40,7 @@ jobs:
       - name: Create .env from the example
         run: cp .env.example .env
       - name: Start services
-        run: docker compose --profile stream up -d --wait --wait-timeout 180
+        run: docker compose up -d --wait --wait-timeout 180
       - name: Pull models
         run: |
           set -a; . ./.env; set +a
@@ -64,7 +64,7 @@ jobs:
         run: uv run --env-file .env pytest -m e2e
       - name: Service logs on failure
         if: failure()
-        run: docker compose --profile stream logs --tail 200
+        run: docker compose logs --tail 200
       - name: Stop services
         if: always()
-        run: docker compose --profile stream down -v
+        run: docker compose down -v

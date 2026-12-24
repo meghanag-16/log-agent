@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: template_minute_counts
+    description: Log lines and error lines per template per minute and dataset.
+    columns:
+      - name: n_lines
+        data_tests: [not_null]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [dataset, minute, template_id]
+  - name: template_error_flags
+    description: Every template with its error lines, whether it counts as an error, and why.
+    columns:
+      - name: is_error
+        data_tests: [not_null]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [dataset, template_id]
+  - name: minute_totals
+    description: Lines, error lines, distinct and new templates for every minute of each dataset, gaps filled with 0.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [dataset, minute]

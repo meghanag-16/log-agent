@@ -87,5 +87,28 @@ def for_diff(context: dict[str, Any], hits: list[dict[str, Any]]) -> Explanation
     return Explanation(summary=summary, likely_cause=_cause(hits), suggested_next_step=step)
 
 
+def for_file(context: dict[str, Any], hits: list[dict[str, Any]]) -> Explanation:
+    f = context["file"]
+    errors = [e for e in f["events"] if e.get("is_error")]
+    summary = (
+        f"{f['file']}: {f['n_events']:,} lines read, {f['n_error_lines']:,} of them in "
+        f"{len(errors)} error message pattern(s)"
+    )
+    if errors:
+        top = max(errors, key=lambda e: e["count"])
+        summary += (
+            f"; the most frequent is '{_short(top['template'])}' ({top['count']:,}x, first "
+            f"at line {top['first_line_no']})."
+        )
+    else:
+        summary += "."
+    step = _step(hits, "Open the first error line and read the lines just before it.")
+    return Explanation(summary=summary, likely_cause=_cause(hits), suggested_next_step=step)
+
+
 def build(kind: str, context: dict[str, Any], hits: list[dict[str, Any]]) -> Explanation:
-    return for_anomaly(context, hits) if kind == "anomaly" else for_diff(context, hits)
+    if kind == "anomaly":
+        return for_anomaly(context, hits)
+    if kind == "file":
+        return for_file(context, hits)
+    return for_diff(context, hits)

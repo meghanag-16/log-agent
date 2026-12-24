@@ -1,5 +1,4 @@
 # Local services. Start with:  docker compose up -d
-# Redpanda is behind the "stream" profile:  docker compose --profile stream up -d
 
 services:
   postgres:
@@ -38,28 +37,6 @@ services:
     #           count: all
     #           capabilities: [gpu]
 
-  redpanda:
-    image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
-    container_name: logagent-redpanda
-    profiles: ["stream"]
-    command:
-      - redpanda
-      - start
-      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
-      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
-      - --rpc-addr redpanda:33145
-      - --advertise-rpc-addr redpanda:33145
-      - --mode dev-container
-      - --smp 1
-      - --memory 1G
-      - --default-log-level=info
-    ports:
-      - "19092:19092"
-      - "19644:9644"
-    volumes:
-      - redpanda:/var/lib/redpanda/data
-
 volumes:
   pgdata:
   ollama:
-  redpanda:

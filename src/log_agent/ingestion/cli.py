@@ -1,16 +1,16 @@
 """Command line entry point:  uv run --env-file .env log-agent-ingest <command>
 
 Commands
-  download   download HDFS_v1 from Zenodo and extract HDFS.log and anomaly_label.csv
+  download   download HDFS_v1 and BGL from Zenodo and extract them to data/raw/<name>/
   init-db    create the ingestion tables (also done automatically by the other commands)
-  batch      load a log file in batches
-  labels     load anomaly_label.csv
-  produce    replay a log file into Redpanda (simulated stream)
-  consume    read from Redpanda and load into PostgreSQL
-  status     print row counts and checkpoints
+  batch      load a dataset (data/raw/<name>/ or any folder or file given with --path)
+  labels     load the block labels of HDFS_v1
+  status     print row counts, lines without a time and ingest speed per dataset
+  reset      remove a dataset so that batch loads it again from scratch
+  accuracy   template accuracy of HDFS and BGL on Loghub's labelled 2,000-line samples
   refresh-params
-             rewrite stored params that lag their final Drain3 template (batch and
-             consume already do this for the templates that changed during their run)
+             rewrite stored params that lag their final Drain3 template (batch already
+             does this for the templates that changed during its run)
 """
 
 from __future__ import annotations
@@ -23,11 +23,10 @@ from psycopg import sql
 
 from log_agent import db
 from log_agent.config import Settings, load_settings
+from log_agent.ingestion import datasets
 from log_agent.ingestion import download as dl
 
 DATA_DIR = Path("data/raw")
-DEFAULT_LOG = DATA_DIR / "HDFS_v1" / "HDFS.log"
-DEFAULT_LABELS = DATA_DIR / "HDFS_v1" / "anomaly_label.csv"
 
 
 def _connect_ready(s: Settings):
@@ -59,10 +58,27 @@ def _locked(conn) -> bool:
 
 
 def cmd_download(args, s: Settings) -> int:
-    zip_path = dl.download(args.url, DATA_DIR / "HDFS_v1.zip")
-    files = dl.extract(zip_path, DATA_DIR / "HDFS_v1")
-    for name, path in files.items():
-        print(f"{name}: {path} ({path.stat().st_size / 2**20:,.0f} MiB)")
+    names = args.datasets or list(datasets.DATASETS)
+    try:
+        chosen = [datasets.get(n) for n in names]
+    except KeyError as exc:
+        print(exc.args[0])
+        return 2
+    failed: list[str] = []
+    for d in chosen:
+        print(f"== {d.name}")
+        try:
+            archive = dl.download(d.url, DATA_DIR / d.archive)
+            files = dl.extract(archive, DATA_DIR / d.name)
+        except (OSError, ValueError) as exc:  # one bad download must not stop the rest
+            print(f"{d.name}: FAILED: {exc}")
+            failed.append(d.name)
+            continue
+        size = sum(f["bytes"] for f in files) / 2**20
+        print(f"{d.name}: {len(files)} files, {size:,.0f} MiB in {DATA_DIR / d.name}")
+    if failed:
+        print("failed: " + ", ".join(failed) + " (run the same command again to retry them)")
+        return 1
     return 0
 
 
@@ -73,24 +89,33 @@ def cmd_init_db(args, s: Settings) -> int:
 
 
 def cmd_batch(args, s: Settings) -> int:
-    from log_agent.ingestion.batch import run_batch
+    from log_agent.ingestion.batch import ingest
 
+    root = args.path or DATA_DIR / args.dataset
+    if not root.exists():
+        print(f"{root} not found; run `log-agent-ingest download {args.dataset}` or pass --path")
+        return 2
     with _connect_ready(s) as conn:
         if not _locked(conn):
             return 1
         started = _db_now(conn)
-        r = run_batch(
-            conn,
-            s.raw_schema,
-            args.file,
-            args.source or args.file.name,
-            batch_size=args.batch_size,
-            max_lines=args.max_lines,
-        )
+        try:
+            r = ingest(
+                conn,
+                s.raw_schema,
+                args.dataset,
+                root,
+                batch_size=args.batch_size,
+                max_lines=args.max_lines,
+            )
+        except FileNotFoundError as exc:
+            print(exc)
+            return 2
         _refresh_changed(conn, s, started)
     print(
         f"done: {r.lines_seen:,} lines read, {r.rows_inserted:,} new rows, "
-        f"{r.block_links_inserted:,} new block links"
+        f"{r.lines_skipped:,} blank or already loaded lines skipped, "
+        f"{r.session_links_inserted:,} new session links"
     )
     return 0
 
@@ -99,61 +124,75 @@ def cmd_labels(args, s: Settings) -> int:
     from log_agent.ingestion.labels import load_labels
 
     with _connect_ready(s) as conn:
-        n = load_labels(conn, s.raw_schema, args.file)
-    print(f"{n:,} labels loaded")
+        try:
+            n = load_labels(conn, s.raw_schema, args.dataset, args.path or DATA_DIR / args.dataset)
+        except (FileNotFoundError, ValueError) as exc:
+            print(exc)
+            return 2
+    print(f"{args.dataset}: {n:,} labelled sessions")
     return 0
 
 
-def cmd_produce(args, s: Settings) -> int:
-    from log_agent.ingestion.stream import produce_file
-
-    produce_file(
-        s.redpanda_brokers,
-        args.topic or s.stream_topic,
-        args.file,
-        args.source or args.file.name,
-        start_after=args.start_after,
-        max_lines=args.max_lines,
-        rate=args.rate,
-    )
-    return 0
-
-
-def cmd_consume(args, s: Settings) -> int:
-    from log_agent.ingestion.stream import consume
-
-    with _connect_ready(s) as conn:
-        if not _locked(conn):
-            return 1
-        started = _db_now(conn)
-        r = consume(
-            conn,
-            s.raw_schema,
-            s.redpanda_brokers,
-            args.topic or s.stream_topic,
-            group_id=args.group,
-            batch_size=args.batch_size,
-            idle_seconds=args.idle_seconds,
-        )
-        _refresh_changed(conn, s, started)
-    print(f"done: {r.lines_seen:,} messages, {r.rows_inserted:,} new rows")
-    return 0
+_STATUS = """
+SELECT r.dataset, count(*) AS lines, count(DISTINCT r.source) AS files,
+       count(r.label) AS labelled_lines, count(*) FILTER (WHERE r.ts IS NULL) AS untimed,
+       (SELECT count(*) FROM {s}.templates t WHERE t.dataset = r.dataset) AS templates,
+       (SELECT count(*) FROM {s}.session_labels l WHERE l.dataset = r.dataset) AS labelled_sessions,
+       (SELECT sum(lines) / nullif(sum(seconds), 0) FROM {s}.ingest_runs i
+         WHERE i.dataset = r.dataset) AS lines_per_second
+FROM {s}.raw_logs r GROUP BY r.dataset ORDER BY r.dataset
+"""
 
 
 def cmd_status(args, s: Settings) -> int:
     with _connect_ready(s) as conn:
-        sch = sql.Identifier(s.raw_schema)
-        for table in ("raw_logs", "log_line_blocks", "templates", "block_labels"):
-            n = conn.execute(
-                sql.SQL("SELECT count(*) FROM {}.{}").format(sch, sql.Identifier(table))
-            ).fetchone()[0]
-            print(f"{table}: {n:,} rows")
-        for source, last in conn.execute(
-            sql.SQL(
-                "SELECT source, last_line_no FROM {}.ingest_checkpoints ORDER BY source"
-            ).format(sch)
-        ):
-            print(f"checkpoint {source}: line {last:,}")
+        rows = conn.execute(sql.SQL(_STATUS).format(s=sql.Identifier(s.raw_schema))).fetchall()
+    if not rows:
+        print("no data yet; run `log-agent-ingest batch <dataset>`")
+    for ds, lines, files, line_labels, untimed, templates, sessions, rate in rows:
+        speed = f", ingested at {rate:,.0f} lines/s" if rate else ""
+        print(
+            f"{ds}: {lines:,} lines in {files:,} files, {templates:,} templates, "
+            f"{sessions:,} labelled sessions, {line_labels:,} labelled lines, "
+            f"{untimed:,} without a time{speed}"
+        )
+    return 0
+
+
+def cmd_reset(args, s: Settings) -> int:
+    if not args.yes:
+        print(f"this deletes every stored line, template and label of {args.dataset}; "
+              "add --yes to do it")  # fmt: skip
+        return 2
+    with _connect_ready(s) as conn:
+        if not _locked(conn):
+            return 1
+        n = db.delete_dataset(conn, s.raw_schema, args.dataset)
+    if not n:
+        print(f"no lines stored for {args.dataset} (names are case-sensitive; see status)")
+        return 1
+    print(f"{args.dataset}: {n:,} lines removed; run batch (and labels) to load it again")
+    return 0
+
+
+def cmd_accuracy(args, s: Settings) -> int:
+    from log_agent.ingestion import accuracy
+
+    names = args.datasets or list(accuracy.SAMPLE_NAMES)
+    unknown = [n for n in names if n not in accuracy.SAMPLE_NAMES]
+    if unknown:
+        print("no labelled sample for: " + ", ".join(unknown))
+        return 2
+    scores: list[float] = []
+    for name in names:
+        try:
+            lines, truth = accuracy.fetch_sample(name, args.cache)
+        except (OSError, ValueError) as exc:
+            print(f"{name}: FAILED: {exc}")
+            return 1
+        scores.append(accuracy.score(name, lines, truth))
+        print(f"{name:<12} {scores[-1]:.3f}  ({len(set(truth))} true templates)")
+    print(f"{'mean':<12} {sum(scores) / len(scores):.3f}")
     return 0
 
 
@@ -178,42 +217,35 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="log-agent-ingest", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
 
-    d = sub.add_parser("download", help="download and extract HDFS_v1")
-    d.add_argument("--url", default=dl.HDFS_V1_URL)
+    d = sub.add_parser("download", help="download and extract HDFS_v1 and BGL")
+    d.add_argument("datasets", nargs="*", help="default: " + ", ".join(datasets.DATASETS))
     d.set_defaults(func=cmd_download)
 
     sub.add_parser("init-db", help="create the ingestion tables").set_defaults(func=cmd_init_db)
 
-    b = sub.add_parser("batch", help="load a log file in batches")
-    b.add_argument("--file", type=Path, default=DEFAULT_LOG)
-    b.add_argument("--source", help="idempotency key prefix (default: the file name)")
+    b = sub.add_parser("batch", help="load a dataset in batches (resumes where it stopped)")
+    b.add_argument("dataset", help="HDFS_v1, BGL, or any name for your own logs with --path")
+    b.add_argument("--path", type=Path, help="folder or file (default: data/raw/<dataset>)")
     b.add_argument("--batch-size", type=int, default=20_000)
-    b.add_argument("--max-lines", type=int, help="stop after this line number")
+    b.add_argument("--max-lines", type=int, help="stop each file after this line number")
     b.set_defaults(func=cmd_batch)
 
-    lab = sub.add_parser("labels", help="load anomaly_label.csv")
-    lab.add_argument("--file", type=Path, default=DEFAULT_LABELS)
+    lab = sub.add_parser("labels", help="load the block labels of HDFS_v1")
+    lab.add_argument("dataset", nargs="?", default="HDFS_v1")
+    lab.add_argument("--path", type=Path, help="folder holding the label file")
     lab.set_defaults(func=cmd_labels)
 
-    pr = sub.add_parser("produce", help="replay a log file into Redpanda")
-    pr.add_argument("--file", type=Path, default=DEFAULT_LOG)
-    pr.add_argument("--source", help="must match the batch loader's source (default: file name)")
-    pr.add_argument("--topic")
-    pr.add_argument("--start-after", type=int, default=0, help="skip lines up to this number")
-    pr.add_argument("--max-lines", type=int, help="stop after this line number")
-    pr.add_argument("--rate", type=float, default=0.0, help="lines per second, 0 = no limit")
-    pr.set_defaults(func=cmd_produce)
-
-    c = sub.add_parser("consume", help="load messages from Redpanda into PostgreSQL")
-    c.add_argument("--topic")
-    c.add_argument("--group", default="log-agent-ingest")
-    c.add_argument("--batch-size", type=int, default=5_000)
-    c.add_argument(
-        "--idle-seconds", type=float, default=0.0, help="stop after this long with no messages"
+    sub.add_parser("status", help="row counts and ingest speed per dataset").set_defaults(
+        func=cmd_status
     )
-    c.set_defaults(func=cmd_consume)
-
-    sub.add_parser("status", help="row counts and checkpoints").set_defaults(func=cmd_status)
+    reset = sub.add_parser("reset", help="remove a dataset so that batch loads it again")
+    reset.add_argument("dataset")
+    reset.add_argument("--yes", action="store_true", help="confirm the delete")
+    reset.set_defaults(func=cmd_reset)
+    acc = sub.add_parser("accuracy", help="grouping accuracy on Loghub's labelled samples")
+    acc.add_argument("datasets", nargs="*", help="default: HDFS_v1 BGL")
+    acc.add_argument("--cache", type=Path, default=Path("data/loghub_2k"))
+    acc.set_defaults(func=cmd_accuracy)
     sub.add_parser(
         "refresh-params", help="rewrite params that lag their final template"
     ).set_defaults(func=cmd_refresh_params)

@@ -197,11 +197,16 @@ def guard_context(context: dict[str, Any]) -> tuple[dict[str, Any], list[Flag]]:
             return withheld_note(rules)
         return neutralize(text)
 
-    if "sequence" in out:
-        for e in out["sequence"]["events"]:
-            e["template"] = check(e["template"], f"template {e.get('template_id', '?')}")
-        for i, ln in enumerate(out["sequence"]["lines"], start=1):
-            ln["text"] = check(ln["text"], f"line {i}")
+    for key in ("sequence", "file"):
+        if key not in out:
+            continue
+        for e in out[key]["events"]:
+            where = f"template {e.get('template_id', '?')}"
+            e["template"] = check(e["template"], where)
+            if e.get("thrown_at"):  # a file name printed by the program
+                e["thrown_at"] = check(e["thrown_at"], where)
+        for i, ln in enumerate(out[key]["lines"], start=1):
+            ln["text"] = check(ln["text"], f"line {ln.get('line_no', i)}")
     if "diff" in out:
         for c in out["diff"]["changes"]:
             c["template"] = check(c["template"], f"template {c.get('template_id', '?')}")

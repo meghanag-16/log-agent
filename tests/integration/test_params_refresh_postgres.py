@@ -4,7 +4,7 @@ final template, by the refresh after a load and by `log-agent-ingest refresh-par
 import pytest
 from psycopg import sql
 
-from log_agent.ingestion.batch import run_batch
+from log_agent.ingestion.batch import ingest
 from log_agent.ingestion.params_refresh import changed_templates, refresh_params
 
 pytestmark = pytest.mark.integration
@@ -16,6 +16,18 @@ LINES = [
     "081109 203616 143 INFO dfs.DataNode: Deleting block file beta",
     "081109 203617 143 INFO dfs.DataNode: Deleting block file gamma",
 ]
+
+
+def test_params_of_tab_indented_and_empty_messages(ingest_schema, tmp_path):
+    """PostgreSQL must cut a line into the same values as Python: a leading tab is not a
+    value, and a message without text has none."""
+    conn, schema = ingest_schema
+    head = "- 1120866514 2005.07.08 R35 2005-07-08-16.48.34.031730 R35 RAS KERNEL FATAL"
+    log = tmp_path / "tabs.log"
+    log.write_text(f"\tframe one end\n\tframe two end\n{head}\n", encoding="utf-8")
+    ingest(conn, schema, "BGL", log, log=lambda *_: None)
+    refresh_params(conn, schema, log=lambda *_: None)
+    assert [p for _, p in _params(conn, schema)] == [["one"], ["two"], []]
 
 
 def _params(conn, schema):
@@ -31,7 +43,7 @@ def test_outdated_params_are_rewritten(ingest_schema, tmp_path):
     started = conn.execute("SELECT now()").fetchone()[0]
     log = tmp_path / "generalise.log"
     log.write_text("\n".join(LINES) + "\n", encoding="utf-8")
-    run_batch(conn, schema, log, "g", log=lambda *_: None, batch_size=1)
+    ingest(conn, schema, "HDFS_v1", log, log=lambda *_: None, batch_size=1)
     before = _params(conn, schema)
     assert before[0][1] == []  # parsed before the template had a wildcard
     ids = changed_templates(conn, schema, started)

@@ -17,10 +17,7 @@ class Settings:
     ollama_host: str
     llm_model: str
     embed_model: str
-    redpanda_brokers: str
-    redpanda_admin_url: str
     raw_schema: str = "raw"
-    stream_topic: str = "hdfs-logs"
     dbt_schema: str = "analytics"
     detection_schema: str = "detection"
     diff_schema: str = "deploy_diff"
@@ -77,10 +74,7 @@ def load_settings() -> Settings:
         ollama_host=os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/"),
         llm_model=os.getenv("LLM_MODEL", "qwen3:1.7b"),
         embed_model=os.getenv("EMBED_MODEL", "qwen3-embedding:0.6b"),
-        redpanda_brokers=os.getenv("REDPANDA_BROKERS", "localhost:19092"),
-        redpanda_admin_url=os.getenv("REDPANDA_ADMIN_URL", "http://localhost:19644").rstrip("/"),
         raw_schema=os.getenv("RAW_SCHEMA", "raw"),
-        stream_topic=os.getenv("STREAM_TOPIC", "hdfs-logs"),
         dbt_schema=os.getenv("DBT_SCHEMA", "analytics"),
         detection_schema=os.getenv("DETECTION_SCHEMA", "detection"),
         diff_schema=os.getenv("DIFF_SCHEMA", "deploy_diff"),

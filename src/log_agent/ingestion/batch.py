@@ -1,4 +1,7 @@
-"""Batch loader: reads a log file in fixed-size chunks and sends each through the pipeline."""
+"""Batch loader: reads the log files of a dataset in fixed-size chunks and sends each chunk
+through the pipeline. A dataset is HDFS_v1 or BGL (ingestion/datasets.py; format and Drain
+settings are known) or any other folder or file, whose format is detected from its first
+lines."""
 
 from __future__ import annotations
 
@@ -8,10 +11,12 @@ from itertools import islice
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 
 from log_agent import db
 from log_agent.ingestion.pipeline import BatchResult, process_batch
 from log_agent.parsing.template_parser import TemplateParser
+from log_agent.pipeline.lines import Settings, settings_for
 
 
 def read_numbered_lines(path: Path, start_after: int = 0) -> Iterator[tuple[int, str]]:
@@ -28,40 +33,85 @@ def chunked(it: Iterator[tuple[int, str]], size: int) -> Iterator[list[tuple[int
         yield chunk
 
 
-def load_parser(conn: psycopg.Connection, schema: str) -> TemplateParser:
-    return TemplateParser(db.load_parser_state(conn, schema))
+def log_files(root: Path) -> list[Path]:
+    """The log files of a dataset: .log files and files without a suffix, sorted by path."""
+    if root.is_file():
+        return [root]
+    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in ("", ".log"))
 
 
-def run_batch(
+def first_lines(files: list[Path], n: int = 200) -> list[str]:
+    sample: list[str] = []
+    for f in files:
+        sample.extend(line for _, line in islice(read_numbered_lines(f), n - len(sample)))
+        if len(sample) >= n:
+            break
+    return sample
+
+
+def run_file(
     conn: psycopg.Connection,
     schema: str,
+    dataset: str,
+    cfg: Settings,
+    parser: TemplateParser,
     path: Path,
     source: str,
     batch_size: int = 20_000,
     max_lines: int | None = None,
-    log=print,
 ) -> BatchResult:
-    """Load a file. Resumes after the last committed line, so a re-run inserts nothing twice."""
-    parser = load_parser(conn, schema)
-    start_after = db.get_checkpoint(conn, schema, source)
-    if start_after:
-        log(f"resuming {source} after line {start_after:,}")
-
+    """Load one file. Resumes after the last committed line, so a re-run inserts nothing twice."""
+    start_after = db.get_checkpoint(conn, schema, dataset, source)
     lines: Iterator[tuple[int, str]] = read_numbered_lines(path, start_after)
     if max_lines is not None:
         lines = islice(lines, max(0, max_lines - start_after))
-
     total = BatchResult()
-    started = time.perf_counter()
     for chunk in chunked(lines, batch_size):
-        r = process_batch(conn, parser, schema, source, chunk)
+        r = process_batch(conn, cfg, parser, schema, dataset, source, chunk)
         total.lines_seen += r.lines_seen
         total.lines_skipped += r.lines_skipped
         total.rows_inserted += r.rows_inserted
-        total.block_links_inserted += r.block_links_inserted
-        rate = total.lines_seen / max(time.perf_counter() - started, 1e-9)
-        log(
-            f"up to line {chunk[-1][0]:,}: {total.rows_inserted:,} rows inserted, "
-            f"{parser.cluster_count} templates, {rate:,.0f} lines/s"
+        total.session_links_inserted += r.session_links_inserted
+    return total
+
+
+def ingest(
+    conn: psycopg.Connection,
+    schema: str,
+    dataset: str,
+    root: Path,
+    batch_size: int = 20_000,
+    max_lines: int | None = None,
+    log=print,
+) -> BatchResult:
+    """Load every log file under root (or root itself) as one dataset."""
+    files = log_files(root)
+    if not files:
+        raise FileNotFoundError(f"no .log files under {root}")
+    cfg = settings_for(dataset, first_lines(files))
+    parser = cfg.parser(db.load_parser_state(conn, schema, dataset))
+    log(f"{dataset}: {len(files)} files, format {cfg.format}")
+    total = BatchResult()
+    started = time.perf_counter()
+    for i, path in enumerate(files, start=1):
+        source = path.name if root.is_file() else path.relative_to(root).as_posix()
+        r = run_file(conn, schema, dataset, cfg, parser, path, source, batch_size, max_lines)
+        total.lines_seen += r.lines_seen
+        total.lines_skipped += r.lines_skipped
+        total.rows_inserted += r.rows_inserted
+        total.session_links_inserted += r.session_links_inserted
+        if r.rows_inserted or i == len(files):
+            rate = total.lines_seen / max(time.perf_counter() - started, 1e-9)
+            log(
+                f"[{i}/{len(files)}] {source}: {total.rows_inserted:,} rows so far, "
+                f"{parser.cluster_count} templates, {rate:,.0f} lines/s"
+            )
+    seconds = time.perf_counter() - started
+    if total.rows_inserted:  # a re-run that inserted nothing is not a speed measurement
+        conn.execute(
+            sql.SQL(
+                "INSERT INTO {}.ingest_runs (dataset, lines, seconds) VALUES (%s, %s, %s)"
+            ).format(sql.Identifier(schema)),
+            (dataset, total.rows_inserted, seconds),
         )
     return total

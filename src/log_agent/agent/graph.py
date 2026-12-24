@@ -73,8 +73,9 @@ class ModelUnavailable(RuntimeError):
 
 
 class AgentState(TypedDict, total=False):
-    kind: Literal["anomaly", "diff"]
+    kind: Literal["anomaly", "diff", "file"]
     target_id: str
+    file_args: dict[str, Any] | None  # analyze_log_file arguments, for a log file
     run_id: str | None
     window: dict[str, Any] | None  # run_deploy_diff arguments, for an unsaved diff
     context: dict[str, Any]
@@ -165,19 +166,21 @@ def mask_context(context: dict[str, Any], mask: MaskFn) -> tuple[dict[str, Any],
         return masked
 
     out = json.loads(json.dumps(context))  # deep copy of plain JSON data
-    if "sequence" in out:
+    for key in ("sequence", "file"):  # a block's events, or a log file's (same shape)
+        if key not in out:
+            continue
         # Name-shaped values in a line's template slots are masked first, while the line
         # still lines up token for token with its template (see masking/name_slots.py).
-        templates = {e.get("template_id"): e["template"] for e in out["sequence"]["events"]}
+        templates = {e.get("template_id"): e["template"] for e in out[key]["events"]}
         known = template_words(list(templates.values()))
-        for ln in out["sequence"]["lines"]:
+        for ln in out[key]["lines"]:
             template = templates.get(ln.get("template_id"))
             if template:
                 ln["text"], n = mask_name_slots(ln["text"], template, known)
                 total += n
-        for e in out["sequence"]["events"]:
+        for e in out[key]["events"]:
             e["template"] = m(e["template"])
-        for ln in out["sequence"]["lines"]:
+        for ln in out[key]["lines"]:
             ln["text"] = m(ln["text"])
     if "diff" in out:
         for c in out["diff"]["changes"]:
@@ -219,6 +222,9 @@ def build_graph(
             called += ["get_anomaly", "get_block_sequence"]
             context = {"anomaly": anomaly, "sequence": sequence}
             return {"context": context, "tools_called": called, "run_id": anomaly["run_id"]}
+        if state["kind"] == "file":
+            facts = await tool("analyze_log_file", state["file_args"] or {})
+            return {"context": {"file": facts}, "tools_called": ["analyze_log_file"]}
         if state.get("window"):
             diff = await tool("run_deploy_diff", state["window"])
             called.append("run_deploy_diff")
@@ -231,6 +237,8 @@ def build_graph(
         ctx = state["context"]
         if state["kind"] == "anomaly":
             query = prompts.retrieval_query_for_anomaly(ctx["sequence"])
+        elif state["kind"] == "file":
+            query = prompts.retrieval_query_for_anomaly(ctx["file"])
         else:
             query = prompts.retrieval_query_for_diff(ctx["diff"])
         called = [*state["tools_called"], "search_runbooks"]
@@ -249,10 +257,13 @@ def build_graph(
         ctx, flags = guard_context(state["safe_context"])
         if state["kind"] == "anomaly":
             text = prompts.render_anomaly(ctx["anomaly"], ctx["sequence"])
+        elif state["kind"] == "file":
+            text = prompts.render_file(ctx["file"])
         else:
             text = prompts.render_diff(ctx["diff"])
         key = None
-        if cache is not None:
+        # A log file is not a stored target, so its answers are not cached.
+        if cache is not None and state["kind"] != "file":
             key = cache_key(state["kind"], ctx, state["hits"], llm_model, prompts.PROMPT_VERSION)
         return {
             "safe_context": ctx,
@@ -491,6 +502,17 @@ class LogAgent:
             raise ValueError("give either a saved diff id or a window, not both")
         target = diff_id or f"window:{window['at']}"
         return await self._run({"kind": "diff", "target_id": target, "window": window})
+
+    async def explain_file_async(
+        self, path: str, max_lines: int = 20_000, from_end: bool = True
+    ) -> AgentResult:
+        args = {"path": path, "max_lines": max_lines, "from_end": from_end}
+        return await self._run({"kind": "file", "target_id": f"file:{path}", "file_args": args})
+
+    def explain_file(
+        self, path: str, max_lines: int = 20_000, from_end: bool = True
+    ) -> AgentResult:
+        return anyio.run(self.explain_file_async, path, max_lines, from_end)
 
     def explain_anomaly(self, block_id: str, run_id: str | None = None) -> AgentResult:
         return anyio.run(self.explain_anomaly_async, block_id, run_id)

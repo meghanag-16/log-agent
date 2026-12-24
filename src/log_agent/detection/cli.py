@@ -6,7 +6,8 @@ Commands
   runs       list stored model runs with their test metrics
   anomalies  list the highest-scoring flagged blocks of a run
 
-Run `dbt build` first: training reads the dbt tables block_event_counts and block_splits.
+Run `dbt build` first: training reads the dbt tables session_event_counts and session_splits
+(HDFS_v1 sessions, which are its blocks).
 """
 
 from __future__ import annotations

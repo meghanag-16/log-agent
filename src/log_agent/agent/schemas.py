@@ -1,8 +1,8 @@
 """Typed outputs of the agent.
 
-Explanation is the JSON object the model must return, for an anomalous block and for a
-deploy-diff alike. Pydantic checks it; its JSON schema is also passed to Ollama, which
-then constrains the model's output to that shape.
+Explanation is the JSON object the model must return, for an anomalous block, a
+deploy-diff and a log file alike. Pydantic checks it; its JSON schema is also passed to
+Ollama, which then constrains the model's output to that shape.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ Source = Literal["model", "cache", "fallback"]
 
 @dataclass
 class AgentResult:
-    kind: Literal["anomaly", "diff"]
+    kind: Literal["anomaly", "diff", "file"]
     target_id: str
     explanation: Explanation
     runbook_ids: list[str]

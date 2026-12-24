@@ -10,19 +10,30 @@ target-path: "target"
 clean-targets: ["target", "dbt_packages"]
 
 flags:
-  # dbt sends anonymous usage events to an outside server by default. This project
-  # promises that nothing leaves the machine, so tracking is switched off.
+  # dbt sends anonymous usage events to an outside server by default.
   send_anonymous_usage_stats: false
 
 vars:
-  # A partial load (--max-lines) leaves some labelled blocks without log lines.
+  # The datasets the models are built for. Other logs in the raw tables are left out:
+  # they are analysed in memory (log-agent analyze) and need no models.
+  datasets: [HDFS_v1, BGL]
+  # A partial load (--max-lines) leaves some labelled sessions without log lines.
   # Run with --vars '{label_coverage_severity: warn}' to report that as a warning only.
   label_coverage_severity: error
-  # Share of labelled blocks that goes to the training set in both saved splits.
+  # Share of labelled sessions that goes to the training set in both saved splits.
   detection_train_fraction: 0.8
-  # Deploy-diff: a template whose text matches this pattern (case-insensitive) counts as an
-  # error even when it is logged at INFO, which is how HDFS_v1 logs most of its failures.
-  error_template_pattern: "exception|error|fail|timed out|timeout|interrupt|refused|corrupt"
+  # Length of the fixed time windows, in minutes.
+  window_minutes: 1
+  # Share of a dataset's lines that may lack a timestamp (continuation lines) before the
+  # timestamps_parse test fails.
+  max_untimed_share: 0.05
+  # When a message template counts as an error. The same rule and patterns as
+  # src/log_agent/logs/errors.py, which explains them; a unit test keeps the two equal.
+  error_levels: [ERROR, FATAL]
+  info_levels: [DEBUG, INFO]
+  thrown_pattern: '(^|[^\w])[A-Z]\w*(Exception|Error)(?!\w)|(^|[^\w])Exception (in|while|when|writing|reading|during|<\*>)|[Rr]eceived exception|Traceback \(most recent call last\)'
+  failure_pattern: '(?i)(^|[^\w/.-])(exceptions?|errors?|errno|fail(s|ed|ing|ures?)?|fatal|panic(ked)?|traceback|segfault|segmentation fault|refused|timed out|timeouts?(?!\s*(=|:|of)?\s*[\d<])|denied|corrupt(ed|ion)?|killed|abort(ed|ing)?|unreachable|crash(ed)?|out of memory|oom)(?![\w/-]|\.\w)'
+  harmless_pattern: '(?i)(^|[^\w.])(0|no|zero|without|without any) (errors?|failures?|failed|exceptions?)(?!\w)|(errors?|failures?|failed|errno)\s*[=:]\s*(0|none|null|false)(?![\w.])|errors?(\(s\))? (\w+ ){0,4}corrected'
 
 models:
   log_agent:
@@ -32,5 +43,5 @@ models:
       +materialized: table
     features:
       +materialized: table
-    deploy_diff:
+    metrics:
       +materialized: table

@@ -1,15 +1,20 @@
 # log-agent
 
-A privacy-first, fully local AI log analyst. It ingests system logs, detects abnormal
-behaviour, explains it in plain English and answers "what changed after this deploy?",
-with no data leaving the machine. It is built and evaluated on the labelled Loghub
-HDFS_v1 dataset (11,175,629 lines).
+An AI log analyst. It reads a log file of any format or a running program, groups the
+lines into message patterns, finds the errors and shows when they started. On stored logs
+it also detects anomalies, compares two time windows and explains both with a language
+model and runbooks. It is evaluated on two labelled Loghub datasets: HDFS_v1 (11,175,629
+lines) and BGL (4,747,963 lines).
 
 ## What it does
 
 | Capability | Status |
 |---|---|
-| Idempotent ingestion of HDFS_v1 in batches or as a simulated stream (Redpanda) | built |
+| One pipeline for any log: format detection, masking, message patterns, error marking and time windows. The 16 Loghub formats, common application formats (Python logging, log4j, Spring Boot), web server logs, JSON lines and plain text | built |
+| `log-agent` command: analyse a file, follow a file or a running program, no database needed | built |
+| Incident memory: a problem seen before is shown with when it was last seen and what fixed it | built |
+| Stack traces from Python, Java, JavaScript/Node, Go and .NET kept together as one error, with the place that threw it | built |
+| Idempotent ingestion of HDFS_v1, BGL and own logs in batches | built |
 | Drain3 parsing into templates, parameters and per-block sequences in PostgreSQL | built |
 | PII masking: regex at ingest, Microsoft Presidio for text sent to a model | built |
 | Data-quality checks as dbt tests | built |
@@ -17,18 +22,27 @@ HDFS_v1 dataset (11,175,629 lines).
 | Deploy-diff: new, vanished and spiking error templates between two time windows, with suggested deploy times | built |
 | Local LLM explanations (Ollama) with retrieval over hand-written runbooks in pgvector, through read-only MCP tools, for anomalous blocks and deploy-diffs | built |
 | Guardrails: schema validation with retry and a rule-based fallback, answer checks, flagging of injected instructions in log lines, a SELECT-only database role, time limits on every model, tool and query call, explanation cache per template | built |
-| FastAPI service, Streamlit dashboard, evals in CI | planned |
+| FastAPI service over every feature (ingest, anomalies, explain, deploy-diff, retrieval, guardrails) and a one-page Streamlit dashboard of what the agent found: causes, explanations, fixes, metrics | built |
+| MCP tools that analyse and explain a log file of any format from an MCP client (VS Code, Cursor, Claude Code) | built |
+| Budgets for the free tiers of Groq, OpenRouter and Gemini, counted per model | built |
+| Anomaly detection and model explanations for any log, evals in CI | planned |
 
 ## What makes it different
 
-- Nothing leaves the machine. The LLM and embeddings run in Ollama, the database is local,
-  and outbound calls that libraries make by default were found and switched off
-  (dbt usage tracking, Presidio's online public-suffix lookup for emails).
+- The same code reads every log. The batch loader, the API, the MCP tools and the
+  `log-agent` command all use one pipeline (`src/log_agent/pipeline`), so a line gets the
+  same pattern, the same error mark and the same time window wherever it comes in. An
+  end-to-end test checks that the in-memory windows equal the ones dbt builds.
+- An error word is not taken for an error. "total of 3 ddr error(s) detected and
+  corrected" at INFO is a normal line; "received exception java.io.IOException" at INFO is
+  a failure. One rule decides by level first and by text second, and a test keeps its SQL
+  copy in dbt equal to the Python one.
+- It remembers. Each error pattern has an id that ignores numbers, addresses and other
+  values, so the same problem is recognised in another file. A fix noted once with
+  `log-agent fixed` is shown the next time the problem appears.
 - Masking happens before parsing. Drain3 only ever sees masked text, so templates never
   contain IPs, emails, block IDs or UUIDs, and a dbt test fails if any masked text does.
-- One pipeline serves the batch loader and the stream consumer. Every line is keyed by
-  (source, line number), so re-runs, redelivered stream messages and batch-after-stream
-  never create duplicates.
+- Every line is keyed by (source, line number), so re-runs never create duplicates.
 - Detection is evaluated the way it would be deployed: the headline split trains on the
   oldest 80% of blocks and tests on the newest 20%. Both splits are saved as a dbt table
   with tests (for example, no training block may be newer than a test block), so every
@@ -41,12 +55,13 @@ HDFS_v1 dataset (11,175,629 lines).
 - Spikes are measured on each template's share of all lines, not raw counts. HDFS_v1
   traffic varies more than 30x between hours, so raw counts would make every template
   "spike" whenever traffic rises.
-- Error templates are found by level and by text. HDFS_v1 has no ERROR lines and logs
-  most failures (for example "writeBlock ... received exception") at INFO, so a keyword
-  rule in a dbt variable flags 21 of the 27 error templates that the level alone misses.
+- Error lines are found by level and by text. HDFS_v1 has no ERROR lines and logs
+  most failures (for example "writeBlock ... received exception") at INFO, so all 25 of its
+  error templates are found by their text. In the stored data the rule runs once per
+  template and level, so BGL messages that appear at both INFO and FATAL are counted right.
 - HDFS_v1 has no deploy events, so the tool suggests candidate deploy times itself: the
   minutes where the share of error lines rises most, found with SQL window frames.
-- The agent never touches the database directly. It calls seven MCP tools (anomaly,
+- The agent never touches the database directly. It calls read-only MCP tools (anomaly,
   block sequence, template, run or read a deploy-diff, runbook search), and every tool
   opens a connection with default_transaction_read_only=on, so a write fails even if a
   tool had a bug. The same server runs on its own over stdio for any MCP client.
@@ -116,14 +131,54 @@ HDFS_v1 dataset (11,175,629 lines).
 - Every outside call has a limit: model answers, embeddings, each MCP tool call and each
   database query (statement timeout). A runbook search that fails or times out does
   not stop the explanation; it continues without runbooks and says so.
-- Stored parameters are kept in step with the final templates: after every batch load or
-  stream run, the lines of each template that Drain3 generalised during the run get
+- Stored parameters are kept in step with the final templates: after every batch load,
+  the lines of each template that Drain3 generalised during the run get
   their parameters re-derived (`refresh-params` does the same on demand).
+- One API serves every feature, and the dashboard only talks to that API, never to the
+  database. Reads in the API use the same SELECT-only role and read-only transactions as
+  the agent; only the three endpoints that store something (`/ingest`, `/diff`,
+  `/explain`) use the main role. Lines posted to `/ingest` go through the same pipeline
+  as the batch loader, so a second way in adds no second write path.
+- The dashboard is one page about the result, not the pipeline. Flagged blocks are
+  grouped by the error templates they share, so thousands of flagged blocks become a few
+  causes; each cause gets one explanation (what happened, why, how to fix it) with the
+  runbooks used and how many of its blocks the HDFS labels confirm. Below that: the
+  minutes where the error share rose most, each with a model summary, and the detection
+  and explanation numbers. One button explains everything that has no answer yet.
+- Two MCP tools take the path of a log file: `analyze_log_file` returns masked facts
+  (patterns with their first line numbers, counts, error lines first) and
+  `explain_log_file` runs the agent on it with the local model. Nothing is stored, and
+  files outside the allowed folder (`LOG_FILES_ROOT`) are refused.
 - Each batch is one transaction: rows, block links, templates, the Drain3 parser state
   and the resume checkpoint are committed together, so template IDs stay stable across
   restarts and a crash never leaves a half-written batch.
 
 ## Results
+
+Template grouping accuracy on the Loghub 2k samples (`log-agent-ingest accuracy`): a line is
+correct only when the lines sharing its template are exactly the lines sharing its true
+template. Reference: the Drain row published in logpai/logparser (Drain/README.md).
+
+| System | log-agent | Drain reference |
+|---|---|---|
+| HDFS | 0.998 | 0.998 |
+| BGL | 0.965 | 0.963 |
+
+The error rule on every line of BGL (4,747,963 lines, each labelled by an operator), in a
+cloud container:
+
+| Lines | Total | Marked as errors |
+|---|---|---|
+| INFO | 3,735,813 | 0 |
+| WARN | 23,357 | 35 |
+| ERROR and FATAL | 988,477 | 988,477 |
+| Operator alerts (all of them ERROR or FATAL) | 348,460 | 348,460 |
+
+Marking every line that contains an error word instead marks about 7% of the INFO lines
+(51,787 of the 740,353 in a sample of every 5th line), none of which is an alert.
+
+Analysing a log in memory (`log-agent analyze`) reads about 27,000 lines per second, measured
+on the first 60,000 lines of BGL in the same container.
 
 Ingestion of the full HDFS_v1 dataset:
 
@@ -167,23 +222,23 @@ md5 of the block id), same features and seed.
 | Random forest | chronological | 1.000 | 0.996 | 0.998 | 1,674 | 0 | 6 |
 | Random forest | random | 0.997 | 0.999 | 0.998 | 3,364 | 11 | 4 |
 
-Full `dbt build` (all models, features, splits, deploy-diff tables and the params view)
-on the laptop: 94 s, with all 57 data-quality tests passing.
+Full `dbt build` on HDFS_v1 and BGL together (15,923,592 lines): 48 s in a cloud container,
+with all 36 data-quality tests passing.
 
 Deploy-diff on the full HDFS_v1 dataset (log covers 2008-11-09 20:35 to 2008-11-11 11:16,
-2,322 minutes, 47 templates of which 27 count as errors). Suggested deploy times, 60
+2,322 minutes, 47 templates of which 25 count as errors). Suggested deploy times, 60
 minutes before against 60 minutes after, one per incident:
 
 | Rank | Simulated deploy | Error share before | Error share after | Lines before | Lines after |
 |---|---|---|---|---|---|
 | 1 | 2008-11-09 21:41 | 0.96% | 70.61% | 449,362 | 103,838 |
-| 2 | 2008-11-10 12:44 | 1.10% | 70.32% | 434,252 | 96,151 |
-| 3 | 2008-11-10 23:16 | 0.05% | 32.63% | 429,395 | 24,996 |
-| 4 | 2008-11-10 02:10 | 0.16% | 28.70% | 430,272 | 27,898 |
-| 5 | 2008-11-10 16:18 | 0.02% | 28.56% | 45,160 | 27,939 |
+| 2 | 2008-11-10 12:44 | 1.09% | 70.32% | 434,252 | 96,151 |
+| 3 | 2008-11-10 23:16 | 0.04% | 32.63% | 429,395 | 24,996 |
+| 4 | 2008-11-10 16:18 | 0.00% | 28.56% | 45,160 | 27,939 |
+| 5 | 2008-11-10 02:10 | 0.15% | 28.70% | 430,272 | 27,898 |
 
 At the top candidate, the template "Got exception while serving <BLOCK_ID>" grows from
-3,879 to 73,319 lines (share x81.8) while 16 rarer error templates vanish.
+3,879 to 73,319 lines (share x81.8) while 15 rarer error templates vanish.
 
 Ablation: where the two-window comparison reads its counts from (60/60 minute windows,
 median of repeated queries, cloud container):
@@ -258,13 +313,29 @@ deployed template.
 
 ## Run it
 
+Any log file or program (no database, Docker or model needed):
+
+```
+uv sync
+uv run log-agent analyze app.log                 # patterns, errors and when they happened
+uv run log-agent analyze app.log --last 50000    # only the end of a large file
+uv run log-agent analyze app.log --json          # everything, for scripts
+uv run log-agent watch --file server.log         # follow a file, report each new error once
+uv run log-agent watch -- python app.py          # run a program and watch what it prints
+uv run log-agent fixed <id> "restarted the database"   # note what fixed a problem
+```
+
+Remembered problems are in `~/.log-agent/incidents.json`; `--no-memory` skips it.
+
+Everything below works on stored logs and needs the services.
+
 Prerequisites (Windows): WSL 2, Docker Desktop, uv and Git. Run from PowerShell in the
 project folder.
 
 ```
 copy .env.example .env          # then set POSTGRES_PASSWORD
 uv sync
-docker compose --profile stream up -d
+docker compose up -d
 docker compose exec ollama ollama pull qwen3:1.7b
 docker compose exec ollama ollama pull qwen3-embedding:0.6b
 uv run --env-file .env log-agent-check
@@ -273,11 +344,15 @@ uv run --env-file .env log-agent-check
 Load the data and build the tables:
 
 ```
-uv run --env-file .env log-agent-ingest download     # HDFS_v1 from Zenodo (~1.5 GB)
-uv run --env-file .env log-agent-ingest labels
-uv run --env-file .env log-agent-ingest batch        # resumable; --max-lines N for a quick try
+uv run --env-file .env log-agent-ingest download              # HDFS_v1 and BGL
+uv run --env-file .env log-agent-ingest batch HDFS_v1          # resumable
+uv run --env-file .env log-agent-ingest batch BGL
+uv run --env-file .env log-agent-ingest batch my-app --path C:\logs\my-app   # your own logs
+uv run --env-file .env log-agent-ingest labels HDFS_v1         # BGL has its labels in the log
 uv run --env-file .env dbt build --project-dir dbt --profiles-dir dbt
-uv run --env-file .env log-agent-ingest status
+uv run --env-file .env log-agent-ingest status                 # rows, templates, untimed lines, lines/s per dataset
+uv run --env-file .env log-agent-ingest reset my-app --yes     # delete a dataset to load it again from scratch
+uv run --env-file .env log-agent-ingest accuracy               # template accuracy table above
 uv run --env-file .env log-agent-ingest refresh-params   # re-derive stored params from the final templates
 ```
 
@@ -310,7 +385,7 @@ uv run --env-file .env log-agent-diff show <diff_id> --all-templates
 Options for `run`: `--spike-ratio` (default 3: share of all lines grows at least 3x),
 `--min-count` (default 10 lines after), `--all-templates` (also non-error templates),
 `--no-save`. Diffs are stored in schema `deploy_diff` (`diff_runs`, `diff_templates`).
-The error keyword pattern is the dbt variable `error_template_pattern`.
+Which templates count as errors is decided by the rule in `src/log_agent/logs/errors.py`.
 
 Explanations with the local model (needs both Ollama models, the dbt build, a detection
 run and, for `diff`, a saved diff):
@@ -360,12 +435,52 @@ for operators only) and the number of lines whose stored parameters lag them:
 docker compose exec postgres psql -U logagent -d logagent -c "select count(*) from analytics.line_params where params_changed"
 ```
 
-Simulated stream, in two terminals:
+API and dashboard (run from the project folder; the API reads the runbooks, the
+retrieval eval set and dbt's results from there):
 
 ```
-uv run --env-file .env log-agent-ingest consume --idle-seconds 30
-uv run --env-file .env log-agent-ingest produce --max-lines 100000 --rate 5000
+uv run --env-file .env log-agent-api          # http://127.0.0.1:8000, docs at /docs
+uv run --env-file .env log-agent-dashboard    # second terminal, http://localhost:8501
 ```
+
+API endpoints:
+
+| Feature | Endpoint |
+|---|---|
+| Service | `GET /health`, `GET /overview`, `GET /report` (everything the dashboard shows: dataset, error share, detection metrics, causes with explanations, error rises with summaries) |
+| Ingestion | `POST /ingest` (log lines, keyed by source and line number), `GET /ingest/status`, `GET /templates`, `GET /templates/{id}`, `GET /quality` (last dbt build) |
+| Detection | `GET /detection/runs`, `GET /anomalies` (run_id or model, limit, offset, test_only), `GET /blocks/{block_id}` |
+| Agent | `POST /explain/{id}` (a block id, or a diff id with `kind=diff`; `use_cache`, `save`), `GET /explanations`, `GET /explanations/{id}` |
+| Deploy-diff | `GET /diff/range`, `GET /diff/suggest`, `GET /diff/timeline`, `POST /diff` (`at` or `suggested`, windows, spike rule, `save`, `explain`), `GET /diffs`, `GET /diffs/{diff_id}` |
+| Retrieval | `GET /runbooks`, `POST /runbooks/search`, `GET /runbooks/eval` |
+| Guardrails | `GET /guardrails/scan`, `POST /guardrails/check`, `GET /guardrails/reader`, `GET /guardrails/cache` |
+
+Example (PowerShell): a diff at the top suggested time, with the model summary.
+
+```
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/diff -ContentType application/json -Body '{"suggested": 1}'
+```
+
+Lines posted to `/ingest` are in detection and deploy-diff only after the next
+`dbt build`.
+
+For the log file tools, add the MCP server to an editor's MCP settings, for example VS Code's
+`.vscode/mcp.json` (Cursor and Claude Code take the same command):
+
+```
+{
+  "servers": {
+    "log-agent": {
+      "command": "uv",
+      "args": ["run", "--directory", "<path to log-agent>", "--env-file", ".env", "log-agent-mcp"],
+      "env": {"LOG_FILES_ROOT": "${workspaceFolder}"}
+    }
+  }
+}
+```
+
+Then ask the assistant, for example, "explain the log file I have open". It calls
+`explain_log_file` with the file's path (the last 20,000 lines by default).
 
 Lint and tests:
 
@@ -373,8 +488,8 @@ Lint and tests:
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest                                    # unit tests, no services needed
-uv run --env-file .env pytest -m integration     # Postgres, Ollama and Redpanda
-uv run --env-file .env pytest -m e2e             # ingest -> dbt -> detection, deploy-diff and the agent
+uv run --env-file .env pytest -m integration     # Postgres and Ollama
+uv run --env-file .env pytest -m e2e             # ingest -> dbt -> detection, deploy-diff, the agent, the API and the file tools
 ```
 
 GitHub Actions runs lint and unit tests, then starts the same docker compose stack,
@@ -382,14 +497,18 @@ creates and checks the SELECT-only role, and runs the integration and end-to-end
 
 ## Limitations
 
-- Stored parameters are re-derived only for templates that changed during a load or
-  stream run, at the end of that run. While a run is in progress, lines of a template
+- `log-agent analyze` and `watch` show findings without a model explanation, and anomaly
+  detection, comparison and the dashboard work on HDFS_v1 only.
+- Logs in a format that is not recognised are read as plain lines: patterns and errors are
+  still found, but the component is not, and the level and time only when they are written
+  in a common way.
+- A log without a year in its times (syslog, for example) is dated from the year 2000.
+- Stored parameters are re-derived only for templates that changed during a load, at the
+  end of that load. While a run is in progress, lines of a template
   that has just been generalised can briefly hold parameters for the older version.
 - HDFS_v1 has no time zone, so timestamps are stored as written, without a zone.
 - Ingestion runs one process at a time (an advisory lock enforces it), because all
   ingestion shares one Drain3 state.
-- The stream topic uses a single partition to keep lines in order, which caps stream
-  throughput at one consumer.
 - Ollama runs on the CPU in Docker, so model calls are slow on machines without an
   NVIDIA GPU.
 - The Isolation Forest baseline is weak on raw counts (F1 0.430). Its cut-off comes from
@@ -405,9 +524,9 @@ creates and checks the SELECT-only role, and runs the integration and end-to-end
   error increase by construction; it finds incidents, not the effect of real deploys.
 - Deploy-diff windows use whole minutes, and a template that appears in neither window
   is not listed.
-- Error templates come from log levels plus an English keyword list tuned on HDFS_v1
-  (exception, error, fail, timed out, timeout, interrupt, refused, corrupt). Other
-  systems may need a different list.
+- Without a level, an error is recognised by English words (exception, error, failed,
+  timed out, refused, ...), so a failure described in other words or another language is
+  missed, and a normal line that uses such a word can still be marked.
 - Shares can be skewed by one very large template: at the top suggested time a single
   error template is about 70% of all lines, which lowers every other template's share.
 - The runbooks are general HDFS guidance written for this project, not an operator's
@@ -448,3 +567,21 @@ creates and checks the SELECT-only role, and runs the integration and end-to-end
   also a word of a template. On HDFS_v1 the only capitalised slot words were two
   exception words, now excluded; on other logs, run `log-agent-guard names` to list the
   words the rule would mask and add any log words to `KNOWN_LOG_WORDS`.
+- The API has no login. It listens on 127.0.0.1 by default, so only this machine can
+  reach it; setting `API_HOST` to another address exposes every endpoint, including
+  `/ingest`, to that network.
+- An explanation request waits for the model: tens of seconds on a CPU, during which the
+  dashboard shows a spinner. "Run the agent" explains the causes and rises one after
+  another, so the first run on a CPU takes minutes; later runs reuse stored answers.
+- The dashboard groups flagged blocks by the exact set of error templates they contain.
+  Blocks with the same errors but a different extra error land in separate causes, and
+  blocks flagged only for an unusual mix of normal messages form one "no error lines"
+  cause.
+- `analyze_log_file` masks with the regex rules only (Presidio runs on the text sent to
+  the local model), and the MCP client's own assistant sees those facts.
+- `/ingest` takes at most 50,000 lines per request and shares the ingest lock with the
+  batch loader, so it answers 409 while a load is running.
+- The dashboard uses only five colours (black, prussian blue, orange, alabaster grey,
+  white), so states (success, warning, error) are told apart by their icon and wording,
+  not by a red or green colour: calm states sit on prussian blue, states that need
+  attention on orange.

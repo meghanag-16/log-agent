@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 import psycopg
 from psycopg import sql
 
+from log_agent.ingestion.datasets import SERVED_DATASET
+
 CHANGE_ORDER = ("new", "spike", "vanished")
 
 
@@ -141,9 +143,10 @@ def data_range(conn: psycopg.Connection, dbt_schema: str) -> tuple[datetime, dat
     """First and last minute that hold log lines, or None when nothing is loaded."""
     try:
         lo, hi = conn.execute(
-            sql.SQL("SELECT min(minute), max(minute) FROM {}.minute_totals").format(
-                sql.Identifier(dbt_schema)
-            )
+            sql.SQL(
+                "SELECT min(minute), max(minute) FROM {}.minute_totals WHERE dataset = %s"
+            ).format(sql.Identifier(dbt_schema)),
+            (SERVED_DATASET,),
         ).fetchone()
     except psycopg.errors.UndefinedTable as exc:
         raise RuntimeError(
@@ -163,15 +166,17 @@ def load_window_counts(
                coalesce(sum(c.n_lines) FILTER (WHERE c.minute >= %(at)s), 0) AS n_after,
                f.first_ts
         FROM {d}.template_minute_counts AS c
-        JOIN {d}.template_error_flags AS f ON f.template_id = c.template_id
-        WHERE c.minute >= %(start)s AND c.minute < %(end)s
+        JOIN {d}.template_error_flags AS f
+          ON f.dataset = c.dataset AND f.template_id = c.template_id
+        WHERE c.dataset = %(dataset)s AND c.minute >= %(start)s AND c.minute < %(end)s
         GROUP BY f.template_id, f.template, f.is_error, f.first_ts
         ORDER BY f.template_id
         """
     ).format(d=d)
     try:
         rows = conn.execute(
-            query, {"at": window.at, "start": window.start, "end": window.end}
+            query,
+            {"at": window.at, "start": window.start, "end": window.end, "dataset": SERVED_DATASET},
         ).fetchall()
     except psycopg.errors.UndefinedTable as exc:
         raise RuntimeError(

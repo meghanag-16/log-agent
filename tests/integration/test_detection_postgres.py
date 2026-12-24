@@ -22,13 +22,14 @@ def feature_schemas(ingest_schema):
     conn.execute(sql.SQL("CREATE SCHEMA {}").format(f))
     conn.execute(
         sql.SQL(
-            "CREATE TABLE {}.block_splits (block_id text, first_ts timestamp, "
+            "CREATE TABLE {}.session_splits (dataset text, session_id text, first_ts timestamp, "
             "is_anomaly boolean, split_time text, split_random text)"
         ).format(f)
     )
     conn.execute(
         sql.SQL(
-            "CREATE TABLE {}.block_event_counts (block_id text, template_id int, n_events bigint)"
+            "CREATE TABLE {}.session_event_counts (dataset text, session_id text, "
+            "template_id int, n_events bigint)"
         ).format(f)
     )
     splits, counts = [], []
@@ -36,17 +37,21 @@ def feature_schemas(ingest_schema):
         block = f"blk_{i}"
         is_anomaly = i % 6 == 5
         part = "train" if i < 96 else "test"
-        splits.append((block, is_anomaly, part, part))
-        counts += [(block, 1, 3), (block, 2, 3)]
+        splits.append(("HDFS_v1", block, is_anomaly, part, part))
+        counts += [("HDFS_v1", block, 1, 3), ("HDFS_v1", block, 2, 3)]
         if is_anomaly:
-            counts.append((block, 9, 4))  # an error template only anomalies have
+            counts.append(("HDFS_v1", block, 9, 4))  # an error template only anomalies have
+    # Another dataset's sessions with the same ids must not leak into HDFS_v1 training.
+    splits.append(("other", "blk_0", True, "train", "train"))
+    counts.append(("other", "blk_0", 77, 1))
     with conn.cursor() as cur:
         cur.executemany(
-            sql.SQL("INSERT INTO {}.block_splits VALUES (%s, now(), %s, %s, %s)").format(f),
+            sql.SQL("INSERT INTO {}.session_splits VALUES (%s, %s, now(), %s, %s, %s)").format(f),
             splits,
         )
         cur.executemany(
-            sql.SQL("INSERT INTO {}.block_event_counts VALUES (%s, %s, %s)").format(f), counts
+            sql.SQL("INSERT INTO {}.session_event_counts VALUES (%s, %s, %s, %s)").format(f),
+            counts,
         )
     try:
         yield conn, features, results
@@ -86,15 +91,16 @@ def test_missing_features_give_a_clear_error(ingest_schema):
     conn, base = ingest_schema
     conn.execute(
         sql.SQL(
-            "CREATE TABLE {}.block_splits (block_id text, is_anomaly boolean, "
-            "split_time text, split_random text)"
+            "CREATE TABLE {}.session_splits (dataset text, session_id text, first_ts timestamp, "
+            "is_anomaly boolean, split_time text, split_random text)"
         ).format(sql.Identifier(base))
     )
     conn.execute(
         sql.SQL(
-            "CREATE TABLE {}.block_event_counts (block_id text, template_id int, n_events int)"
+            "CREATE TABLE {}.session_event_counts (dataset text, session_id text, "
+            "template_id int, n_events int)"
         ).format(sql.Identifier(base))
     )
-    with pytest.raises(RuntimeError, match="run dbt build first"):
+    with pytest.raises(RuntimeError, match="then run dbt build"):
         run_detection(conn, base, f"{base}_det", log=lambda *_: None)
     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(f"{base}_det")))

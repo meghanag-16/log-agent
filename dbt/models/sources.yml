@@ -3,37 +3,36 @@ version: 2
 sources:
   - name: raw
     schema: "{{ env_var('RAW_SCHEMA', 'raw') }}"
-    description: Tables written by the Python ingestion (batch loader and stream consumer).
+    description: Tables written by the Python ingestion (batch loader and API ingest).
     tables:
       - name: raw_logs
-        description: One row per input line, keyed by (source, line_no).
+        description: One row per input line, keyed by (dataset, source, line_no).
         columns:
+          - name: dataset
+            data_tests: [not_null]
           - name: line_no
             data_tests: [not_null]
           - name: content_masked
             data_tests: [not_null]
           - name: template_id
             description: Every line must have a template.
-            data_tests:
-              - not_null
-              - relationships:
-                  arguments:
-                    to: source('raw', 'templates')
-                    field: template_id
-      - name: log_line_blocks
+            data_tests: [not_null]
+      - name: log_line_sessions
+        description: Which session (HDFS block) a line belongs to.
       - name: templates
         columns:
-          - name: template_id
-            data_tests: [unique, not_null]
           - name: template
             data_tests: [not_null]
-      - name: block_labels
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [dataset, template_id]
+      - name: session_labels
         columns:
-          - name: block_id
-            data_tests: [unique, not_null]
-          - name: label
-            data_tests:
-              - accepted_values:
-                  arguments:
-                    values: ["Normal", "Anomaly"]
+          - name: is_anomaly
+            data_tests: [not_null]
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [dataset, session_id]
       - name: ingest_checkpoints

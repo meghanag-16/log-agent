@@ -19,7 +19,7 @@ from log_agent.config import load_settings
 from log_agent.deploy_diff import store as diff_store
 from log_agent.deploy_diff.windows import WindowSpec, run_diff
 from log_agent.detection.runner import run_detection
-from log_agent.ingestion.batch import run_batch
+from log_agent.ingestion.batch import ingest
 from log_agent.ingestion.labels import load_labels
 from log_agent.mcp_server import tools
 from log_agent.mcp_server.server import ollama_embedder
@@ -34,8 +34,8 @@ def test_agent_explains_a_flagged_block_and_a_diff(
 ):
     conn, raw = ingest_schema
     log_path, label_path, _, _ = synthetic_hdfs
-    run_batch(conn, raw, log_path, log_path.name, log=lambda *_: None)
-    load_labels(conn, raw, label_path)
+    ingest(conn, raw, "HDFS_v1", log_path, log=lambda *_: None)
+    load_labels(conn, raw, "HDFS_v1", label_path.parent)
     names = {
         "RAW_SCHEMA": raw,
         "DBT_SCHEMA": f"{raw}_analytics",

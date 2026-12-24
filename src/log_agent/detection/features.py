@@ -1,8 +1,8 @@
-"""Turns the per-block template counts built by dbt into a feature matrix.
+"""Turns the per-session template counts built by dbt into a feature matrix.
 
-The columns (the vocabulary) are the template ids seen in the training blocks, plus one
+The columns (the vocabulary) are the template ids seen in the training sessions, plus one
 last column that counts events whose template was never seen in training. The vocabulary
-is saved with each model, so a block scored later gets exactly the same columns.
+is saved with each model, so a session scored later gets exactly the same columns.
 """
 
 from __future__ import annotations
@@ -44,28 +44,33 @@ def build_matrix(
     return x
 
 
-def load_block_data(conn: psycopg.Connection, dbt_schema: str, split: str) -> BlockData:
-    """Read every labelled block with its counts, label and train/test assignment."""
+def load_block_data(
+    conn: psycopg.Connection, dbt_schema: str, split: str, dataset: str
+) -> BlockData:
+    """Read every labelled session of a dataset with its counts, label and split."""
     if split not in SPLIT_COLUMNS:
         raise ValueError(f"unknown split {split!r}, expected one of {sorted(SPLIT_COLUMNS)}")
     query = sql.SQL(
         """
-        select s.block_id, c.template_ids, c.n_events, s.is_anomaly, s.{split_col} = 'train'
-        from {schema}.block_splits as s
+        select s.session_id, c.template_ids, c.n_events, s.is_anomaly, s.{split_col} = 'train'
+        from {schema}.session_splits as s
         inner join (
-            select block_id,
+            select session_id,
                    array_agg(template_id order by template_id) as template_ids,
                    array_agg(n_events order by template_id) as n_events
-            from {schema}.block_event_counts
-            group by block_id
-        ) as c on c.block_id = s.block_id
-        order by s.block_id
+            from {schema}.session_event_counts
+            where dataset = %(dataset)s
+            group by session_id
+        ) as c on c.session_id = s.session_id
+        where s.dataset = %(dataset)s
+        order by s.session_id
         """
     ).format(schema=sql.Identifier(dbt_schema), split_col=sql.Identifier(SPLIT_COLUMNS[split]))
-    rows = conn.execute(query).fetchall()
+    rows = conn.execute(query, {"dataset": dataset}).fetchall()
     if not rows:
         raise RuntimeError(
-            f"no labelled blocks in {dbt_schema}.block_splits; load data and run dbt build first"
+            f"no labelled {dataset} sessions in {dbt_schema}.session_splits; "
+            "load the data and its labels, then run dbt build"
         )
     return BlockData(
         block_ids=[r[0] for r in rows],

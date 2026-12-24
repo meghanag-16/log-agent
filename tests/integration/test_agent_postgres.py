@@ -20,7 +20,7 @@ from log_agent.deploy_diff import store as diff_store
 from log_agent.deploy_diff.windows import DiffResult, TemplateChange, WindowSpec
 from log_agent.detection import store as detection_store
 from log_agent.detection.metrics import Metrics
-from log_agent.ingestion.batch import run_batch
+from log_agent.ingestion.batch import ingest
 from log_agent.mcp_server import tools
 from log_agent.mcp_server.server import build_server
 
@@ -52,7 +52,7 @@ def agent_schema(ingest_schema):
 def loaded(ingest_schema, fixtures_dir, settings):
     """Sample log loaded; settings point at throwaway schemas for every feature."""
     conn, raw = ingest_schema
-    run_batch(conn, raw, fixtures_dir / "hdfs_sample.log", "sample", log=lambda *_: None)
+    ingest(conn, raw, "HDFS_v1", fixtures_dir / "hdfs_sample.log", log=lambda *_: None)
     s = dataclasses.replace(
         settings,
         raw_schema=raw,

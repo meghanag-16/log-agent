@@ -19,7 +19,7 @@ from log_agent.agent.graph import LogAgent
 from log_agent.detection import store as detection_store
 from log_agent.detection.metrics import Metrics
 from log_agent.guardrails import cache, roles
-from log_agent.ingestion.batch import run_batch
+from log_agent.ingestion.batch import ingest
 from log_agent.mcp_server.server import build_server
 
 pytestmark = pytest.mark.integration
@@ -52,7 +52,7 @@ def loaded(ingest_schema, fixtures_dir, settings, tmp_path):
     ]
     log = tmp_path / "with_injection.log"
     log.write_text(sample + "\n" + "\n".join(evil_lines) + "\n", encoding="utf-8")
-    run_batch(conn, raw, log, "sample", log=lambda *_: None)
+    ingest(conn, raw, "HDFS_v1", log, log=lambda *_: None)
     s = dataclasses.replace(
         settings,
         raw_schema=raw,
@@ -124,6 +124,13 @@ def test_reader_role_can_select_but_never_write(reader):
                 )  # fmt: skip
     probe = roles.probe_reader(s.readonly_database_url, s.agent_schema, s.raw_schema)
     assert probe.can_select and probe.write_blocked and probe.unmasked_blocked, probe.detail
+
+    # The check itself must notice a role that can write and read unmasked text.
+    owner = roles.probe_reader(s.database_url, s.agent_schema, s.raw_schema)
+    assert owner.can_select and not owner.write_blocked and not owner.unmasked_blocked
+    assert not roles._relation_exists(conn, s.agent_schema, "reader_probe")  # rolled back
+    with pytest.raises(ValueError, match="READONLY_PASSWORD"):
+        roles.ensure_reader_role(conn, "x", "", [], s.raw_schema, s.dbt_schema)
 
     # Default privileges: a table the main role creates later is readable at once.
     conn.execute(sql.SQL("CREATE TABLE {}.later (x int)").format(sql.Identifier(s.agent_schema)))

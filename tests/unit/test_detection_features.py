@@ -22,4 +22,4 @@ def test_unseen_templates_go_to_last_column():
 
 def test_unknown_split_is_rejected():
     with pytest.raises(ValueError, match="unknown split"):
-        load_block_data(None, "analytics", "weekly")
+        load_block_data(None, "analytics", "weekly", "HDFS_v1")

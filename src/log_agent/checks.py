@@ -1,8 +1,8 @@
 """Health checks for the local services.
 
 Run with:  uv run --env-file .env log-agent-check
-Checks PostgreSQL + pgvector, Ollama (and that both models are pulled),
-and Redpanda only if it was started with the "stream" profile.
+Checks PostgreSQL + pgvector, the reader role and Ollama (and that both models are
+pulled).
 """
 
 from __future__ import annotations
@@ -60,21 +60,12 @@ def check_ollama(s: Settings) -> tuple[bool, str]:
     return True, f"models present: {s.llm_model}, {s.embed_model}"
 
 
-def check_redpanda(s: Settings) -> tuple[bool, str]:
-    try:
-        with urllib.request.urlopen(f"{s.redpanda_admin_url}/v1/status/ready", timeout=5) as r:
-            return r.status == 200, "ready"
-    except (urllib.error.URLError, TimeoutError, OSError):
-        return True, "not running (optional, start with: docker compose --profile stream up -d)"
-
-
 def main() -> int:
     s = load_settings()
     results = {
         "postgres": check_postgres(s),
         "reader": check_reader(s),
         "ollama": check_ollama(s),
-        "redpanda": check_redpanda(s),
     }
     for name, (ok, msg) in results.items():
         print(f"[{'OK' if ok else 'FAIL'}] {name}: {msg}")

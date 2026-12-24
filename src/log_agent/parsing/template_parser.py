@@ -7,6 +7,8 @@ same transaction as the parsed rows (see ingestion/pipeline.py).
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from drain3 import TemplateMiner
@@ -16,11 +18,12 @@ from drain3.template_miner_config import TemplateMinerConfig
 WILDCARD = "<*>"
 
 
-def default_config() -> TemplateMinerConfig:
+def default_config(sim_th: float = 0.5, depth: int = 4) -> TemplateMinerConfig:
     cfg = TemplateMinerConfig()
-    # sim_th 0.5 and depth 4 are the values the Loghub Drain benchmark uses for HDFS.
-    cfg.drain_sim_th = 0.5
-    cfg.drain_depth = 4
+    # The Loghub Drain benchmark sets these per dataset (0.5 and 4 for HDFS); see
+    # ingestion/datasets.py. Files of unknown origin get the HDFS values.
+    cfg.drain_sim_th = sim_th
+    cfg.drain_depth = depth
     cfg.drain_max_children = 100
     cfg.parametrize_numeric_tokens = True
     cfg.masking_instructions = []  # masking is done earlier by log_agent.masking
@@ -56,12 +59,28 @@ class ParsedMessage:
 
 
 class TemplateParser:
-    def __init__(self, state: bytes | None = None) -> None:
+    def __init__(
+        self,
+        state: bytes | None = None,
+        sim_th: float = 0.5,
+        depth: int = 4,
+        variables: Sequence[str] = (),
+    ) -> None:
+        """variables: regexes for values the generic masking does not catch in one system
+        (the Loghub benchmark's per-dataset list); each token they touch becomes <*>."""
         self._handler = _BytesHandler(state)
-        self._miner = _ManualSnapshotMiner(self._handler, default_config())
+        self._miner = _ManualSnapshotMiner(self._handler, default_config(sim_th, depth))
+        self._variables = [re.compile(v) for v in variables]
+
+    def _mark_variables(self, message: str) -> str:
+        # Each non-space run inside a match becomes <*> and the spaces stay, so the token
+        # count never changes (extract_params relies on it), unlike a plain re.sub.
+        for rx in self._variables:
+            message = rx.sub(lambda m: re.sub(r"\S+", WILDCARD, m.group(0)), message)
+        return message
 
     def parse(self, masked_message: str) -> ParsedMessage:
-        result = self._miner.add_log_message(masked_message)
+        result = self._miner.add_log_message(self._mark_variables(masked_message))
         template = result["template_mined"]
         return ParsedMessage(
             template_id=int(result["cluster_id"]),

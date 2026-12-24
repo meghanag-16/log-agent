@@ -8,8 +8,11 @@ on purpose: the agent must explain a block from its log lines, not from the answ
 
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import datetime
+from itertools import islice
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -17,6 +20,12 @@ from psycopg import sql
 
 from log_agent.agent import runbooks
 from log_agent.deploy_diff.windows import DiffResult, WindowSpec, run_diff, truncate_to_minute
+from log_agent.ingestion.datasets import SERVED_DATASET
+from log_agent.pipeline.analysis import analyse, analyse_file, read_lines
+from log_agent.pipeline.lines import Event
+
+MAX_FILE_BYTES = 200 * 1024 * 1024
+MAX_SHOWN_LINES = 40  # masked lines returned (error lines first)
 
 
 class NotFound(LookupError):
@@ -33,9 +42,9 @@ def _error_flags(conn: psycopg.Connection, dbt_schema: str, ids: list[int]) -> d
         rows = conn.execute(
             sql.SQL(
                 "SELECT template_id, is_error FROM {}.template_error_flags "
-                "WHERE template_id = ANY(%s)"
+                "WHERE dataset = %s AND template_id = ANY(%s)"
             ).format(sql.Identifier(dbt_schema)),
-            (ids,),
+            (SERVED_DATASET, ids),
         ).fetchall()
     except psycopg.errors.UndefinedTable:
         return {}
@@ -131,12 +140,13 @@ def get_block_sequence(
     rows = conn.execute(
         sql.SQL(
             "SELECT l.ts, l.level, l.component, l.content_masked, l.template_id, t.template "
-            "FROM {s}.log_line_blocks AS b "
-            "JOIN {s}.raw_logs AS l ON l.source = b.source AND l.line_no = b.line_no "
-            "JOIN {s}.templates AS t ON t.template_id = l.template_id "
-            "WHERE b.block_id = %s ORDER BY l.source, l.line_no"
+            "FROM {s}.log_line_sessions AS b "
+            "JOIN {s}.raw_logs AS l "
+            "  ON l.dataset = b.dataset AND l.source = b.source AND l.line_no = b.line_no "
+            "JOIN {s}.templates AS t ON t.dataset = l.dataset AND t.template_id = l.template_id "
+            "WHERE b.dataset = %s AND b.session_id = %s ORDER BY l.source, l.line_no"
         ).format(s=s),
-        (block_id,),
+        (SERVED_DATASET, block_id),
     ).fetchall()
     if not rows:
         raise NotFound(f"block {block_id} has no log lines")
@@ -181,8 +191,10 @@ def get_template(
 ) -> dict[str, Any]:
     r = sql.Identifier(raw_schema)
     row = conn.execute(
-        sql.SQL("SELECT template FROM {}.templates WHERE template_id = %s").format(r),
-        (template_id,),
+        sql.SQL("SELECT template FROM {}.templates WHERE dataset = %s AND template_id = %s").format(
+            r
+        ),
+        (SERVED_DATASET, template_id),
     ).fetchone()
     if row is None:
         raise NotFound(f"template {template_id} does not exist")
@@ -191,9 +203,10 @@ def get_template(
         stats = conn.execute(
             sql.SQL(
                 "SELECT n_lines, levels, first_ts, last_ts, is_error, level_is_error, "
-                "text_is_error FROM {}.template_error_flags WHERE template_id = %s"
+                "text_is_error FROM {}.template_error_flags "
+                "WHERE dataset = %s AND template_id = %s"
             ).format(sql.Identifier(dbt_schema)),
-            (template_id,),
+            (SERVED_DATASET, template_id),
         ).fetchone()
     except psycopg.errors.UndefinedTable:
         stats = None
@@ -212,10 +225,10 @@ def get_template(
         t
         for (t,) in conn.execute(
             sql.SQL(
-                "SELECT content_masked FROM {}.raw_logs WHERE template_id = %s "
+                "SELECT content_masked FROM {}.raw_logs WHERE dataset = %s AND template_id = %s "
                 "ORDER BY source, line_no LIMIT %s"
             ).format(r),
-            (template_id, examples),
+            (SERVED_DATASET, template_id, examples),
         ).fetchall()
     ]
     return out
@@ -353,3 +366,96 @@ def search_runbooks(
             for h in hits
         ],
     }
+
+
+# --- a log file on this machine ---------------------------------------------------------
+
+
+def resolve_path(path: str, root: Path | None = None) -> Path:
+    """Files can only be read under LOG_FILES_ROOT (default: the folder the MCP server was
+    started in, which an IDE sets to the open workspace)."""
+    root = (root or Path(os.getenv("LOG_FILES_ROOT") or Path.cwd())).resolve()
+    p = Path(path).expanduser()
+    p = (p if p.is_absolute() else root / p).resolve()
+    if not p.is_relative_to(root):
+        raise ValueError(f"{path} is outside {root} (set LOG_FILES_ROOT to allow it)")
+    if not p.is_file():
+        raise ValueError(f"{path} is not a file")
+    if p.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError(f"{path} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
+    return p
+
+
+def analyze_log_file(
+    path: str, max_lines: int = 20_000, from_end: bool = True, root: Path | None = None
+) -> dict[str, Any]:
+    """Run a log file of any format through the shared pipeline, in memory, and return
+    masked facts. Needs no database and stores nothing."""
+    if not 1 <= max_lines <= 200_000:
+        raise ValueError("max_lines must be between 1 and 200000")
+    p = resolve_path(path, root)
+    errors: list[dict[str, Any]] = []
+    others: list[dict[str, Any]] = []
+
+    def collect(ev: Event) -> None:
+        kept = errors if ev.is_error else others
+        if len(kept) < MAX_SHOWN_LINES:
+            kept.append(
+                _file_line(ev.line_no, ev.ts, ev.record.level, ev.record.component, ev.masked,
+                           ev.template_id)
+            )  # fmt: skip
+
+    total = sum(1 for _ in read_lines(p))
+    if from_end:
+        a = analyse_file(p, last=max_lines, on_event=collect)
+    else:
+        a = analyse(islice(read_lines(p), max_lines), on_event=collect)
+    # The first line of every error pattern, then the other error lines, then normal ones,
+    # so that a rare failure is not hidden behind a frequent one.
+    firsts = [
+        _file_line(e.error_lines[0], None, e.level, e.component, e.example, e.template_id)
+        for e in a.errors
+    ]
+    lines: dict[int, dict[str, Any]] = {}
+    for ln in [*firsts, *errors, *others]:
+        lines[ln["line_no"]] = ln  # keeps its first place, takes the entry with a time
+    return {
+        "file": p.name,
+        "path": str(p),
+        "total_lines": total,
+        "read": "last" if from_end else "first",
+        "format": a.format,
+        "n_events": sum(e.count for e in a.patterns),
+        "n_error_lines": a.n_errors,
+        "first_ts": _iso(a.first_ts),
+        "last_ts": _iso(a.last_ts),
+        "events": [
+            {
+                "template_id": e.template_id,
+                "template": e.template,
+                "count": e.count,
+                "levels": [e.level] if e.level else [],
+                "is_error": e.is_error,
+                "first_line_no": e.error_lines[0] if e.is_error else e.first_line,
+                "thrown_at": _file_name(e.trace["at"]) if e.trace and e.trace["at"] else None,
+            }
+            for e in a.patterns
+        ],
+        "lines": list(lines.values())[:MAX_SHOWN_LINES],
+    }
+
+
+def _file_line(line_no, ts, level, component, text, template_id) -> dict[str, Any]:
+    return {
+        "line_no": line_no,
+        "ts": _iso(ts),
+        "level": level,
+        "component": component,
+        "text": text,
+        "template_id": template_id,
+    }
+
+
+def _file_name(place: str) -> str:
+    """app.py:6 from C:\\Users\\name\\app.py:6: a full path can hold a person's name."""
+    return place.replace("\\", "/").rsplit("/", 1)[-1]

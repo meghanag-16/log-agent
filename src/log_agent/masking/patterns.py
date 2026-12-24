@@ -18,12 +18,13 @@ class MaskPattern:
     regex: str
 
 
-# Order matters: earlier patterns are applied first.
+# Order matters: earlier patterns are applied first. The lengths in the email pattern are
+# the limits of the mail standard; without them a very long line takes minutes.
 PATTERNS: tuple[MaskPattern, ...] = (
     MaskPattern(
         "EMAIL_ADDRESS",
         "<EMAIL>",
-        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+        r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,}",
     ),
     MaskPattern(
         "UUID",

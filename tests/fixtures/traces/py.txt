@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/tmp/crashes/app.py", line 7, in <module>
+    main()
+    ~~~~^^
+  File "/tmp/crashes/app.py", line 6, in main
+    print(cfg["port"] + load("cfg.json"))
+          ~~~^^^^^^^^
+KeyError: 'port'

@@ -1,25 +1,12 @@
-import uuid
-
 import pytest
 
 from log_agent.agent.cli import (
     DEFAULT_EVAL_CASES,
-    build_parser,
     load_eval_cases,
     retrieval_scores,
 )
 from log_agent.agent.runbooks import load_runbooks
 from log_agent.mcp_server.server import TOOL_NAMES, build_server
-
-
-def test_parser():
-    p = build_parser()
-    args = p.parse_args(["anomaly", "blk_1", "--stdio"])
-    assert args.block_id == "blk_1" and args.stdio and args.k == 4
-    args = p.parse_args(["diff", str(uuid.UUID(int=1))])
-    assert args.diff_id == uuid.UUID(int=1)
-    with pytest.raises(SystemExit):
-        p.parse_args(["diff", "not-a-uuid"])
 
 
 def test_retrieval_scores():

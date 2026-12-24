@@ -107,6 +107,37 @@ def render_diff(diff: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def render_file(f: dict[str, Any]) -> str:
+    """A log file opened in an IDE: its templates and lines, error lines first."""
+    lines = [
+        f"Task: explain what went wrong in the log file {f['file']}, if anything.",
+        f"Read the {f['read']} {f['n_events']:,} lines of {f['total_lines']:,}"
+        + (f", from {f['first_ts']} to {f['last_ts']}." if f.get("first_ts") else "."),
+        f"Error lines: {f['n_error_lines']:,}. Log format: {f['format']}.",
+        "",
+        "Templates, errors first (count, level, error or normal, first line number):",
+    ]
+    events = f["events"]
+    for e in events[:MAX_EVENTS]:
+        levels = "/".join(e["levels"]) or "?"
+        at = f", thrown at {e['thrown_at']}" if e.get("thrown_at") else ""
+        lines.append(
+            f"- {e['count']}x [{levels}, {_flag(e['is_error'])}, line {e['first_line_no']}"
+            f"{at}] {e['template']}"
+        )
+    if len(events) > MAX_EVENTS:
+        lines.append(f"- ... {len(events) - MAX_EVENTS} more templates")
+    lines += ["", "Log lines, error lines first (line number: text):"]
+    for ln in f["lines"][:MAX_LINES]:
+        lines.append(
+            f"{ln['line_no']}: {ln['ts'] or ''} {ln['level'] or ''} {ln['component'] or ''}: "
+            f"{ln['text']}"
+        )
+    if f["n_events"] > MAX_LINES:
+        lines.append(f"... {f['n_events'] - min(MAX_LINES, len(f['lines']))} more lines")
+    return "\n".join(lines)
+
+
 def retrieval_query_for_anomaly(sequence: dict[str, Any]) -> str:
     """Error templates first (they carry the failure), then the rest, most frequent first."""
     events = sorted(sequence["events"], key=lambda e: (e["is_error"] is not True, -e["count"]))
