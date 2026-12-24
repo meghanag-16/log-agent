@@ -46,3 +46,27 @@ def test_state_round_trip_keeps_template_ids_stable():
     again = p2.parse(mask_text("Verification succeeded for blk_99"))
     assert again.template_id == first.template_id
     assert p2.cluster_count == 2
+
+
+BGL_ENDINGS = [
+    "ciod: Error reading prefix on CioStream socket to <IP>:<NUM>, Link has been severed",
+    "ciod: Error reading prefix on CioStream socket to <IP>:<NUM>, Connection reset by peer",
+    "program interrupt: privileged instruction...0",
+    "program interrupt: imprecise exception......0",
+]
+
+
+def test_messages_with_other_words_stay_apart_and_values_do_not():
+    """Drain merges messages when half of their words agree; for a log of unknown origin
+    two different words mean another message, one may be a value."""
+    p = TemplateParser(split_words=True)
+    assert len({p.parse(m).template_id for m in BGL_ENDINGS}) == 4
+    assert p.parse(BGL_ENDINGS[2][:-1] + "1").template == "program interrupt: privileged <*>"
+    users = [p.parse(f"session opened for user {u} by <NUM>") for u in ("root", "news", "cyrus")]
+    assert len({u.template_id for u in users}) == 1
+    assert users[-1].template == "session opened for user <*> by <NUM>"
+    again = TemplateParser(p.dump_state(), split_words=True)  # the rule survives a reload
+    assert again.parse(BGL_ENDINGS[1]).template == BGL_ENDINGS[1] and again.cluster_count == 5
+    # HDFS and BGL keep plain Drain, which their stored patterns were made with.
+    plain = TemplateParser()
+    assert len({plain.parse(m).template_id for m in BGL_ENDINGS}) < 4

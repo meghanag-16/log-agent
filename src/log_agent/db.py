@@ -156,6 +156,10 @@ $migrate$;
 _INGEST_LOCK_KEY = 7_420_191
 
 
+class NotBuilt(RuntimeError):
+    """Tables are missing that an earlier command creates; the message names the command."""
+
+
 def connect(database_url: str) -> psycopg.Connection:
     # Autocommit, so that every `with conn.transaction():` block is a real transaction
     # that commits on exit. Without it, an earlier SELECT opens an implicit transaction

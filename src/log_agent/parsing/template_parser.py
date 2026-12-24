@@ -12,10 +12,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from drain3 import TemplateMiner
+from drain3.drain import Drain, LogCluster
 from drain3.persistence_handler import PersistenceHandler
 from drain3.template_miner_config import TemplateMinerConfig
 
 WILDCARD = "<*>"
+# A word, with the punctuation after it or the dots that lead to its value ("operation..0").
+_WORD = re.compile(r"[A-Za-z][A-Za-z'_-]*(?:[.,:;!?)]*|\.{2,}\d+)")
 
 
 def default_config(sim_th: float = 0.5, depth: int = 4) -> TemplateMinerConfig:
@@ -44,7 +47,44 @@ class _BytesHandler(PersistenceHandler):
         return self.state
 
 
-class _ManualSnapshotMiner(TemplateMiner):
+class _WordDrain(Drain):
+    """Drain that does not merge messages which differ in two or more plain words.
+
+    Drain only asks that half of the tokens agree, so "... <IP>, Connection reset by peer"
+    and "... <IP>, Link has been severed" became one pattern. One word may still differ: it
+    is often a value, such as a user name or a state.
+    """
+
+    def fast_match(
+        self, cluster_ids: Sequence[int], tokens: Sequence[str], sim_th: float, include_params: bool
+    ) -> LogCluster | None:
+        near = [
+            i for i in cluster_ids
+            if _other_words(self.id_to_cluster[i].log_template_tokens, tokens) < 2
+        ]  # fmt: skip
+        return super().fast_match(near, tokens, sim_th, include_params)
+
+
+def _other_words(template: Sequence[str], tokens: Sequence[str]) -> int:
+    """Positions where both hold a plain word, and not the same one."""
+    return sum(
+        a != b and _WORD.fullmatch(a) is not None and _WORD.fullmatch(b) is not None
+        for a, b in zip(template, tokens, strict=True)
+    )
+
+
+class _Miner(TemplateMiner):
+    def __init__(self, handler: _BytesHandler, cfg: TemplateMinerConfig, split_words: bool) -> None:
+        super().__init__(None, cfg)
+        if split_words:
+            self.drain = _WordDrain(
+                depth=cfg.drain_depth, sim_th=cfg.drain_sim_th,
+                max_children=cfg.drain_max_children, param_str=WILDCARD,
+                parametrize_numeric_tokens=cfg.parametrize_numeric_tokens,
+            )  # fmt: skip
+        self.persistence_handler = handler
+        self.load_state()
+
     # Drain3 normally snapshots on every template change. Here state is saved once per
     # committed batch instead, which is both faster and transaction-safe.
     def get_snapshot_reason(self, change_type, cluster_id):  # noqa: ARG002
@@ -65,11 +105,13 @@ class TemplateParser:
         sim_th: float = 0.5,
         depth: int = 4,
         variables: Sequence[str] = (),
+        split_words: bool = False,
     ) -> None:
         """variables: regexes for values the generic masking does not catch in one system
-        (the Loghub benchmark's per-dataset list); each token they touch becomes <*>."""
+        (the Loghub benchmark's per-dataset list); each token they touch becomes <*>.
+        split_words: keep messages that differ in two or more plain words apart."""
         self._handler = _BytesHandler(state)
-        self._miner = _ManualSnapshotMiner(self._handler, default_config(sim_th, depth))
+        self._miner = _Miner(self._handler, default_config(sim_th, depth), split_words)
         self._variables = [re.compile(v) for v in variables]
 
     def _mark_variables(self, message: str) -> str:

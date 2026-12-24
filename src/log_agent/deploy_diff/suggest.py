@@ -18,6 +18,7 @@ from datetime import datetime
 import psycopg
 from psycopg import sql
 
+from log_agent.db import NotBuilt
 from log_agent.ingestion.datasets import SERVED_DATASET
 
 
@@ -99,9 +100,7 @@ def load_candidates(
     try:
         rows = conn.execute(query, (SERVED_DATASET, min_error_lines)).fetchall()
     except psycopg.errors.UndefinedTable as exc:
-        raise RuntimeError(
-            f"{dbt_schema}.minute_totals does not exist; run dbt build first"
-        ) from exc
+        raise NotBuilt(f"{dbt_schema}.minute_totals does not exist; run dbt build first") from exc
     return [Candidate(m, int(lb), int(eb), int(la), int(ea)) for m, lb, eb, la, ea in rows]
 
 

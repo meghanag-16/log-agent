@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 import psycopg
 from psycopg import sql
 
+from log_agent.db import NotBuilt
 from log_agent.ingestion.datasets import SERVED_DATASET
 
 CHANGE_ORDER = ("new", "spike", "vanished")
@@ -31,6 +32,10 @@ class WindowSpec:
             raise ValueError("both windows must be at least 1 minute long")
         if self.at != truncate_to_minute(self.at):
             raise ValueError("the deploy time must be a whole minute; use truncate_to_minute")
+        try:
+            _ = self.start, self.end
+        except OverflowError as exc:
+            raise ValueError("the windows reach beyond the years 1 to 9999") from exc
 
     @property
     def start(self) -> datetime:
@@ -118,11 +123,13 @@ def classify(
         share_before = r.n_before / total_before if total_before else 0.0
         share_after = r.n_after / total_after if total_after else 0.0
         ratio = share_after / share_before if share_before else None
+        # Multiplied out: 0.3 / 0.1 is a little less than 3 in floating point.
+        grew = r.n_after * total_before >= spike_ratio * r.n_before * total_after
         if r.n_before == 0 and r.n_after > 0:
             change = "new"
         elif r.n_before > 0 and r.n_after == 0:
             change = "vanished"
-        elif r.n_after >= min_count and ratio is not None and ratio >= spike_ratio:
+        elif r.n_after >= min_count and r.n_before > 0 and grew:
             change = "spike"
         else:
             continue
@@ -149,9 +156,7 @@ def data_range(conn: psycopg.Connection, dbt_schema: str) -> tuple[datetime, dat
             (SERVED_DATASET,),
         ).fetchone()
     except psycopg.errors.UndefinedTable as exc:
-        raise RuntimeError(
-            f"{dbt_schema}.minute_totals does not exist; run dbt build first"
-        ) from exc
+        raise NotBuilt(f"{dbt_schema}.minute_totals does not exist; run dbt build first") from exc
     return None if lo is None else (lo, hi)
 
 
@@ -179,7 +184,7 @@ def load_window_counts(
             {"at": window.at, "start": window.start, "end": window.end, "dataset": SERVED_DATASET},
         ).fetchall()
     except psycopg.errors.UndefinedTable as exc:
-        raise RuntimeError(
+        raise NotBuilt(
             f"deploy-diff tables are missing in {dbt_schema}; run dbt build first"
         ) from exc
     return [

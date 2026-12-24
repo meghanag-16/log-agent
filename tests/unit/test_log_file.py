@@ -7,6 +7,7 @@ from log_agent.agent import prompts
 from log_agent.agent.graph import mask_context
 from log_agent.guardrails import fallback
 from log_agent.guardrails.injection import guard_context
+from log_agent.mcp_server import tools
 from log_agent.mcp_server.tools import analyze_log_file, resolve_path
 
 HDFS = [
@@ -53,13 +54,39 @@ def test_first_or_last_lines_and_limits(tmp_path):
     assert [ln["line_no"] for ln in first["lines"]] == [1, 2, 3]
     with pytest.raises(ValueError, match="max_lines"):
         _facts(tmp_path, max_lines=0)
+    with pytest.raises(ValueError, match="max_lines"):
+        _facts(tmp_path, max_lines=200_001)
+    assert _facts(tmp_path, lines, max_lines=200_000)["n_events"] == 10
 
 
-def test_paths_outside_the_root_are_refused(tmp_path):
+def test_a_rare_error_is_shown_before_a_frequent_one_fills_the_list(tmp_path):
+    lines = [f"2008-11-10 00:00:{i:02d} ERROR lost node {i}" for i in range(50)]
+    lines.append("2008-11-10 00:01:00 FATAL disk is full")
+    f = _facts(tmp_path, lines)
+    assert len(f["lines"]) == tools.MAX_SHOWN_LINES
+    assert [ln["line_no"] for ln in f["lines"][:3]] == [51, 1, 2]
+
+
+def test_a_file_over_the_size_limit_is_refused(tmp_path, monkeypatch):
+    path = tmp_path / "a.log"
+    path.write_bytes(b"x" * 100)
+    monkeypatch.setattr(tools, "MAX_FILE_BYTES", 100)
+    assert resolve_path("a.log", tmp_path) == path
+    path.write_bytes(b"x" * 101)
+    with pytest.raises(ValueError, match="larger than"):
+        resolve_path("a.log", tmp_path)
+
+
+def test_paths_outside_the_root_are_refused(tmp_path, monkeypatch):
     inside = tmp_path / "logs" / "a.log"
     inside.parent.mkdir()
     inside.write_text("x\n", encoding="utf-8")
     assert resolve_path("logs/a.log", tmp_path) == inside
+    assert resolve_path(str(inside), tmp_path) == inside
+    monkeypatch.setenv("LOG_FILES_ROOT", str(inside.parent))  # what the MCP server uses
+    assert resolve_path("a.log") == inside
+    with pytest.raises(ValueError, match="outside"):
+        resolve_path(str(tmp_path / "b.log"))
     with pytest.raises(ValueError, match="outside"):
         resolve_path("../a.log", tmp_path / "logs")
     with pytest.raises(ValueError, match="not a file"):

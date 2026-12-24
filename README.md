@@ -39,7 +39,8 @@ lines) and BGL (4,747,963 lines).
   copy in dbt equal to the Python one.
 - It remembers. Each error pattern has an id that ignores numbers, addresses and other
   values, so the same problem is recognised in another file. A fix noted once with
-  `log-agent fixed` is shown the next time the problem appears.
+  `log-agent fixed` is shown the next time the problem appears. Reading the same file
+  again, or another part of it, is not counted as a new sighting.
 - Masking happens before parsing. Drain3 only ever sees masked text, so templates never
   contain IPs, emails, block IDs or UUIDs, and a dbt test fails if any masked text does.
 - Every line is keyed by (source, line number), so re-runs never create duplicates.
@@ -177,7 +178,7 @@ cloud container:
 Marking every line that contains an error word instead marks about 7% of the INFO lines
 (51,787 of the 740,353 in a sample of every 5th line), none of which is an alert.
 
-Analysing a log in memory (`log-agent analyze`) reads about 27,000 lines per second, measured
+Analysing a log in memory (`log-agent analyze`) reads about 26,500 lines per second, measured
 on the first 60,000 lines of BGL in the same container.
 
 Ingestion of the full HDFS_v1 dataset:

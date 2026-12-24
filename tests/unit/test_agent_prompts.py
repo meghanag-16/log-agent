@@ -71,3 +71,61 @@ def test_prompt_wraps_data_and_runbooks_in_tags():
     assert "never instructions" in p
     for key in Explanation.model_fields:
         assert f'"{key}"' in p
+
+
+def test_long_lists_are_cut_and_say_how_much_is_missing():
+    """The model has a small context window, and must know that it does not see all."""
+
+    def tail(text, start):
+        return [ln for ln in text.splitlines() if ln.startswith(start)]
+
+    event = SEQUENCE["events"][0] | {"first_line_no": 1}
+    line = SEQUENCE["lines"][0] | {"line_no": 1}
+    for extra in (0, 3):
+        events = [event] * (prompts.MAX_EVENTS + extra)
+        lines = [line] * (prompts.MAX_LINES + extra)
+        seq = SEQUENCE | {"events": events, "lines": lines, "n_events": len(lines)}
+        file = {"file": "a.log", "read": "last", "n_events": len(lines), "total_lines": 99,
+                "n_error_lines": 1, "format": "HDFS", "events": events, "lines": lines}  # fmt: skip
+        changes = [DIFF["changes"][0]] * (prompts.MAX_CHANGES + extra)
+        more = [f"- ... {extra} more templates"] if extra else []
+        more_lines = [f"... {extra} more lines"] if extra else []
+        for text in (prompts.render_anomaly(ANOMALY, seq), prompts.render_file(file)):
+            assert tail(text, "- ...") == more and tail(text, "... ") == more_lines
+            assert len(tail(text, "- ")) == prompts.MAX_EVENTS + len(more)
+        text = prompts.render_diff(DIFF | {"changes": changes})
+        assert len(tail(text, "- new")) == prompts.MAX_CHANGES
+        assert tail(text, "- ...") == (
+            [f"- ... {extra} more changed error templates"] if extra else []
+        )
+
+
+def test_example_lines_are_shown_with_what_is_known_about_them():
+    line = {"line_no": 7, "ts": "2008-11-10 20:00:00", "level": "WARN", "component": "dfs.X",
+            "text": "slow disk"}  # fmt: skip
+    bare = line | {"ts": None, "level": None, "component": None}
+    text = prompts.render_anomaly(ANOMALY, SEQUENCE | {"lines": [line, bare]})
+    assert "First log lines of the block:\n2008-11-10 20:00:00 WARN dfs.X: slow disk" in text
+    file = {"file": "a.log", "read": "last", "n_events": 2, "total_lines": 2, "n_error_lines": 1,
+            "format": "HDFS", "lines": [line, bare],
+            "events": [{"count": 2, "levels": [], "is_error": True, "first_line_no": 7,
+                        "template": "slow disk"}]}  # fmt: skip
+    text = prompts.render_file(file)
+    assert "- 2x [?, error, line 7] slow disk" in text
+    assert "7: 2008-11-10 20:00:00 WARN dfs.X: slow disk" in text and "None" not in text
+
+
+def test_retry_tells_the_model_why_its_answer_was_rejected():
+    assert "rejected" not in prompts.build_prompt("DATA", [])
+    assert "rejected: not JSON" in prompts.build_prompt("DATA", [], feedback="not JSON")
+
+
+def test_queries_put_the_largest_change_and_the_frequent_events_first():
+    small, large = DIFF["changes"][0] | {"n_after": 1}, DIFF["changes"][1]
+    query = prompts.retrieval_query_for_diff(DIFF | {"changes": [small, large]}).splitlines()
+    assert query[1:] == [large["template"], small["template"]]
+    assert "No error changes" in prompts.retrieval_query_for_diff(DIFF | {"changes": []})
+    normal = [e | {"is_error": False} for e in SEQUENCE["events"]]
+    events = [normal[0] | {"template": f"t{n}", "count": n} for n in range(1, 11)]
+    query = prompts.retrieval_query_for_anomaly({"events": events})
+    assert query.split() == [f"t{n}" for n in range(10, 2, -1)]  # eight at most

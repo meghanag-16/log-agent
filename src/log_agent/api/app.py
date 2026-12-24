@@ -141,6 +141,15 @@ def create_app(
     def not_found(request: Request, exc: tools.NotFound) -> JSONResponse:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
 
+    @app.exception_handler(db.NotBuilt)
+    def not_built(request: Request, exc: db.NotBuilt) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @app.exception_handler(psycopg.DataError)
+    def bad_value(request: Request, exc: psycopg.DataError) -> JSONResponse:
+        """A value PostgreSQL cannot hold: a NUL character, a number that is too large."""
+        return JSONResponse(status_code=422, content={"detail": f"invalid value: {exc}"})
+
     @app.exception_handler(psycopg.errors.UndefinedTable)
     def missing_table(request: Request, exc: psycopg.errors.UndefinedTable) -> JSONResponse:
         return JSONResponse(
@@ -402,8 +411,8 @@ def create_app(
                 at, time_source = picks[body.suggested - 1].at, "suggested"
             else:
                 at, time_source = truncate_to_minute(body.at.replace(tzinfo=None)), "typed"
-            window = WindowSpec(at, body.before_minutes, body.after_minutes)
             try:
+                window = WindowSpec(at, body.before_minutes, body.after_minutes)
                 result = run_diff(conn, s.dbt_schema, window, body.spike_ratio, body.min_count)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc

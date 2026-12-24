@@ -27,9 +27,10 @@ EMPTY = "<EMPTY>"  # stands for a message that has no text
 @dataclass(frozen=True)
 class Settings:
     """How to read one log. generic=True is for logs whose format was detected: secrets are
-    masked as well, and numbers, paths and URLs are hidden from the pattern miner, because
-    no list of variables was tuned for them. On Loghub's 16 labelled samples, read as
-    unknown logs, that raises mean template accuracy from 0.731 to 0.767."""
+    masked as well, numbers, paths and URLs are hidden from the pattern miner, because no
+    list of variables was tuned for them, and messages with different words stay apart. On
+    Loghub's 16 labelled samples, read as unknown logs, the first raises mean template
+    accuracy from 0.731 to 0.767 and the second to 0.799."""
 
     format: str
     sim_th: float = 0.5
@@ -38,7 +39,7 @@ class Settings:
     generic: bool = False
 
     def parser(self, state: bytes | None = None) -> TemplateParser:
-        return TemplateParser(state, self.sim_th, self.depth, self.variables)
+        return TemplateParser(state, self.sim_th, self.depth, self.variables, self.generic)
 
     def mask(self, text: str) -> str:
         """Text without sensitive values: what is stored, shown and sent to a model."""

@@ -2,6 +2,7 @@
 
 import json
 import queue
+import socket
 import sys
 import threading
 import time
@@ -131,6 +132,103 @@ def test_memory_without_times_or_an_earlier_sighting(tmp_path):
     assert other["times_before"] == 1 and other["last"]["source"] == "a.log"
     path.write_text("[1, 2]")  # valid JSON of the wrong kind
     assert IncidentMemory(path).entries == {} and not path.exists()
+
+
+def test_parts_of_one_file_are_one_sighting(tmp_path, capsys):
+    """--last reads another part of the same file: its first error has another time (or line),
+    but nothing new happened. Errors at another time in that file are a new sighting."""
+    timed = [f"2005-12-0{d} 10:00:00 ERROR Link has been severed" for d in range(1, 7)]
+    path = tmp_path / "app.log"
+    path.write_text("\n".join(timed) + "\n")
+    fp = analyse(timed).errors[0].fingerprint
+    for part in (["--last", "3"], ["--last", "2"], []):  # the end, less of it, the whole file
+        cli.main(["analyze", str(path), *part])
+        assert "seen" not in capsys.readouterr().out, part
+    entry = IncidentMemory().entries[fp]
+    assert entry["times_seen"] == 1 and len(entry["seen"]) == 1
+    assert (entry["seen"][0]["first"], entry["seen"][0]["last"], entry["seen"][0]["lines"]) == (
+        "2005-12-01 10:00:00", "2005-12-06 10:00:00", 6,
+    )  # fmt: skip
+    # The log went on: the new part begins where the last one ended.
+    IncidentMemory().record(analyse([timed[-1], timed[-1].replace("-06", "-07")]).errors, "app.log")
+    assert IncidentMemory().entries[fp]["times_seen"] == 1
+    path.write_text("2005-12-09 10:00:00 ERROR Link has been severed\n")
+    cli.main(["analyze", str(path)])
+    assert "seen 1 time(s) before, last in app.log (2005-12-01" in capsys.readouterr().out
+
+    memory = IncidentMemory(tmp_path / "untimed.json")
+    lines = ["job failed", "ok", "job failed", "job failed"]
+    assert memory.record(analyse(lines).errors, "job.log") == {}
+    assert memory.record(analyse(lines[2:], first_line=3).errors, "job.log") == {}
+    rerun = memory.record(analyse(["ok", *lines, "ok", "job failed"]).errors, "job.log")
+    assert [k["times_before"] for k in rerun.values()] == [1]  # other lines: another run
+
+
+def test_memory_written_before_is_read_and_its_double_count_removed(tmp_path):
+    """Sightings used to be known by their first time only, so two parts of one file
+    counted twice. Reading the file again puts that right and keeps the fix."""
+    lines = [f"2005-12-0{d} 10:00:00 ERROR Link has been severed" for d in range(1, 7)]
+    errors = analyse(lines).errors
+    old = [
+        {"key": f"{src}|2005-12-0{d} 10:00:00", "source": src, "when": f"2005-12-0{d} 10:00:00",
+         "lines": n}
+        for src, d, n in (("a.log", 2, 5), ("b.log", 3, 1), ("a.log", 4, 3))
+    ]  # fmt: skip
+    entry = {"pattern": "x", "times_seen": 3, "fix": "replaced the cable", "seen": old}
+    path = tmp_path / "incidents.json"
+    path.write_text(json.dumps({errors[0].fingerprint: entry}))
+    known = IncidentMemory(path).record(errors, "a.log")[errors[0].fingerprint]
+    assert known["times_before"] == 1 and known["last"]["source"] == "b.log"
+    assert known["fix"] == "replaced the cable"
+    after = IncidentMemory(path).entries[errors[0].fingerprint]
+    assert after["times_seen"] == 2 and [s["source"] for s in after["seen"]] == ["b.log", "a.log"]
+
+
+def test_two_patterns_with_the_same_words_are_one_problem(tmp_path):
+    """They differ only in how many values they hold, and share an id."""
+    lines = [
+        "2005-12-01 10:00:00 ERROR parity error 7",
+        "2005-12-02 10:00:00 ERROR parity error 7 9",
+    ]
+    errors = analyse(lines).errors
+    assert len(errors) == 2 and errors[0].fingerprint == errors[1].fingerprint
+    memory = IncidentMemory(tmp_path / "incidents.json")
+    assert memory.record(errors, "a.log") == {}
+    assert memory.entries[errors[0].fingerprint]["times_seen"] == 1
+
+
+API_WITHOUT_DATABASE = """
+import os, threading, time, urllib.error, urllib.request
+from log_agent.api.main import main
+threading.Thread(target=main, daemon=True).start()
+url = f"http://127.0.0.1:{os.environ['API_PORT']}/ingest/status"
+for _ in range(100):
+    try:
+        urllib.request.urlopen(url, timeout=30)
+    except urllib.error.HTTPError as exc:
+        print("the API answered", exc.code, flush=True)
+        break
+    except OSError:
+        time.sleep(0.2)  # not listening yet
+"""
+
+
+def test_watch_reports_a_failed_request_to_the_own_api(capfd, monkeypatch):
+    """The real API, started under watch with no database behind it, answers 503. Its web
+    server logs that line as INFO; watch must report it all the same."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        monkeypatch.setenv("API_PORT", str(s.getsockname()[1]))
+    monkeypatch.setenv("API_HOST", "127.0.0.1")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://x:y@127.0.0.1:1/none")
+    monkeypatch.setenv("READONLY_DATABASE_URL", "")
+    monkeypatch.setenv("READONLY_PASSWORD", "")
+    code = API_WITHOUT_DATABASE
+    assert cli.main(["watch", "--quiet", "0.3", "--", sys.executable, "-c", code]) == 0
+    out, err = capfd.readouterr()
+    assert "the API answered 503" in out
+    assert '"GET /ingest/status HTTP/1.1" 503' in err and "ERROR" in err
+    assert "1 error lines in 1 patterns" in err
 
 
 def test_a_burst_is_counted_in_full_before_it_is_reported():

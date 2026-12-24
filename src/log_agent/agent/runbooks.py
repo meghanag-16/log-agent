@@ -19,6 +19,7 @@ import psycopg
 from psycopg import sql
 
 from log_agent.agent.store import vector_literal
+from log_agent.db import NotBuilt
 
 EmbedFn = Callable[[list[str]], list[list[float]]]
 
@@ -237,7 +238,7 @@ def search(
              "rrf": RRF_K, "k": k},
         ).fetchall()  # fmt: skip
     except psycopg.errors.UndefinedTable as exc:
-        raise RuntimeError("runbooks are not indexed yet; run: log-agent-explain index") from exc
+        raise NotBuilt("runbooks are not indexed yet; run: log-agent-explain index") from exc
     if not rows:
-        raise RuntimeError(f"no runbooks indexed with {embed_model}; run: log-agent-explain index")
+        raise NotBuilt(f"no runbooks indexed with {embed_model}; run: log-agent-explain index")
     return [SearchHit(r, t, sec, b, float(d)) for r, t, sec, b, d, _ in rows]
