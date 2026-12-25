@@ -9,6 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from log_agent.agent.graph import LogAgent, ModelUnavailable, ToolCallError
 from log_agent.config import load_settings
+from log_agent.llm.router import Routed
 
 RUN_ID = "8748746a-096e-4032-9781-58955bc8b055"
 GOOD = {
@@ -92,13 +93,13 @@ def make_agent(server, answer=GOOD, prompts=None, **kwargs):
     """answer: one dict for every call, a list of answers in call order, or an exception."""
     answers = list(answer) if isinstance(answer, list) else None
 
-    def generate(prompt):
+    def generate(prompt, schema, retry):
         if prompts is not None:
             prompts.append(prompt)
         item = answers.pop(0) if answers is not None else answer
         if isinstance(item, Exception):
             raise item
-        return item
+        return Routed(item, "fake", "model", 0)
 
     kwargs.setdefault("cache", None)
     return LogAgent(load_settings(), generate=generate, mask=fake_mask, server=server, **kwargs)
@@ -111,6 +112,7 @@ def test_anomaly_flow(fake_server):
     assert result.tools_called == fake_server.calls
     assert result.explanation.summary == GOOD["summary"]
     assert result.source == "model" and result.attempts == 1 and result.problems == []
+    assert result.model == "fake:model"
     assert result.runbook_ids == ["a", "b"]
     assert str(result.run_id) == RUN_ID
     assert result.masked_entities == 1
@@ -191,9 +193,9 @@ def test_cache_hit_skips_the_model(fake_server):
     calls = []
     first = make_agent(fake_server, prompts=calls, cache=cache).explain_anomaly("blk_1")
     assert first.source == "model" and first.cacheable and first.cache_key
-    cache.store[first.cache_key] = {"explanation": GOOD, "runbook_ids": ["a"]}
+    cache.store[first.cache_key] = {"explanation": GOOD, "runbook_ids": ["a"], "model": "groq:m"}
     second = make_agent(fake_server, prompts=calls, cache=cache).explain_anomaly("blk_2")
-    assert second.source == "cache" and second.attempts == 0
+    assert second.source == "cache" and second.attempts == 0 and second.model == "groq:m"
     assert second.cache_key == first.cache_key  # same templates and counts, other block
     assert len(calls) == 1
 
@@ -241,18 +243,36 @@ def test_mask_context_masks_names_in_template_slots():
     assert n == 1
 
 
-def test_retry_uses_the_retry_model_call_and_long_prompts_warn(fake_server):
+def test_retry_is_marked_as_one_and_long_prompts_warn(fake_server):
     import dataclasses
 
-    first, retry = [], []
+    retries = []
+
+    def generate(prompt, schema, retry):
+        retries.append(retry)
+        return Routed(GOOD if retry else {"summary": ""}, "fake", "model", 0)
+
     agent = LogAgent(
         dataclasses.replace(load_settings(), llm_num_ctx=100),
-        generate=lambda p: first.append(p) or {"summary": ""},
+        generate=generate,
         mask=fake_mask,
         server=fake_server,
         cache=None,
     )
-    agent._retry_generate = lambda p: retry.append(p) or GOOD
     result = agent.explain_anomaly("blk_1")
-    assert len(first) == 1 and len(retry) == 1 and result.source == "model"
+    assert retries == [False, True] and result.source == "model"
     assert any("context window is 100" in w for w in result.warnings)
+
+
+def test_backup_answer_of_the_local_model_is_not_cached(fake_server, monkeypatch):
+    """With a cloud key set, a later call should get a cloud answer, not this one."""
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+
+    def explain(provider):
+        agent = LogAgent(
+            load_settings(), generate=lambda *_: Routed(GOOD, provider, "m", 0),
+            mask=fake_mask, server=fake_server, cache=DictCache(),
+        )  # fmt: skip
+        return agent.explain_anomaly("blk_1")
+
+    assert explain("groq").cacheable and not explain("ollama").cacheable

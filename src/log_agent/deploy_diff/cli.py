@@ -7,11 +7,12 @@ Commands
   runs     list saved diffs
   show     print one saved diff
 
-HDFS_v1 has no deploy events, so every deploy time is a simulated deploy: either typed
-(--at) or taken from the suggest list (--suggested N). Run `dbt build` first: the diff
-reads the dbt tables template_minute_counts, template_error_flags and minute_totals.
+The stored logs (HDFS_v1, or BGL with --dataset BGL) have no deploy events, so every deploy
+time is a simulated deploy: either typed (--at) or taken from the suggest list (--suggested N).
+Run `dbt build` first: the diff reads the dbt tables template_minute_counts,
+template_error_flags and minute_totals.
 
-`run` then asks the agent (local LLM, with runbook retrieval) for a plain-English
+`run` then asks the agent (a language model, with runbook retrieval) for a plain-English
 summary, likely cause and next step, and stores the summary with the diff. If the model
 is not reachable the diff is still saved, without a summary; explain it later with
 `log-agent-explain diff <diff_id>`. Use --no-explain to skip the model call.
@@ -38,6 +39,8 @@ from log_agent.deploy_diff.windows import (
     run_diff,
     truncate_to_minute,
 )
+from log_agent.ingestion.datasets import DATASETS, SERVED_DATASET
+from log_agent.state import load_config_env
 
 SYMBOL = {"new": "+", "spike": "^", "vanished": "-"}
 NO_SUMMARY = "(no summary yet)"
@@ -95,7 +98,7 @@ def _window_args_ok(args) -> bool:
 
 def cmd_range(args, s: Settings) -> int:
     with db.connect(s.database_url) as conn:
-        rng = data_range(conn, s.dbt_schema)
+        rng = data_range(conn, s.dbt_schema, args.dataset)
     if rng is None:
         print("no log lines loaded")
         return 1
@@ -111,6 +114,7 @@ def _suggestions(conn, args, s: Settings) -> list[Candidate]:
         after_minutes=args.after,
         top=args.top,
         min_error_lines=args.min_error_lines,
+        dataset=args.dataset,
     )
 
 
@@ -149,14 +153,18 @@ def cmd_run(args, s: Settings) -> int:
                 print(f"note: windows use whole minutes, so the deploy time is {at:%H:%M}")
         window = WindowSpec(at, args.before, args.after)
         try:
-            result = run_diff(conn, s.dbt_schema, window, args.spike_ratio, args.min_count)
+            result = run_diff(
+                conn, s.dbt_schema, window, args.spike_ratio, args.min_count, args.dataset
+            )
         except ValueError as exc:
             print(exc)
             return 1
         diff_id = None
         if not args.no_save:
             store.create_tables(conn, s.diff_schema)
-            diff_id = store.save_diff(conn, s.diff_schema, result, None, time_source)
+            diff_id = store.save_diff(
+                conn, s.diff_schema, result, None, time_source, dataset=args.dataset
+            )
         print(f"simulated deploy at {at:%Y-%m-%d %H:%M} ({time_source})")
         print("\n".join(format_result(result, errors_only=not args.all_templates)))
         print()
@@ -174,7 +182,7 @@ def explain_run(conn, s: Settings, diff_id, window: WindowSpec, args) -> None:
     from log_agent.agent import service
     from log_agent.agent.graph import LogAgent
 
-    print("asking the local model for a summary (this can take a minute on a CPU)...")
+    print("asking a model for a summary (a local model can take a minute on a CPU)...")
     spec = None
     if diff_id is None:
         spec = {
@@ -183,6 +191,7 @@ def explain_run(conn, s: Settings, diff_id, window: WindowSpec, args) -> None:
             "after_minutes": window.after_minutes,
             "spike_ratio": args.spike_ratio,
             "min_count": args.min_count,
+            "dataset": args.dataset,
         }
     try:
         result, eid = service.explain_diff(
@@ -203,16 +212,16 @@ def cmd_runs(args, s: Settings) -> int:
         store.create_tables(conn, s.diff_schema)
         rows = conn.execute(
             sql.SQL(
-                "SELECT diff_id, deploy_at, time_source, before_minutes, after_minutes, summary "
-                "FROM {}.diff_runs ORDER BY created_at DESC LIMIT %s"
+                "SELECT diff_id, dataset, deploy_at, time_source, before_minutes, after_minutes, "
+                "summary FROM {}.diff_runs ORDER BY created_at DESC LIMIT %s"
             ).format(sql.Identifier(s.diff_schema)),
             (args.limit,),
         ).fetchall()
     if not rows:
         print("no saved diffs yet; run: log-agent-diff run --suggested 1")
         return 0
-    for diff_id, at, source, before, after, summary in rows:
-        print(f"{diff_id}  {at:%Y-%m-%d %H:%M}  {source:<9} {before}/{after} min")
+    for diff_id, dataset, at, source, before, after, summary in rows:
+        print(f"{diff_id}  {dataset:<7}  {at:%Y-%m-%d %H:%M}  {source:<9} {before}/{after} min")
         print(f"    {summary or NO_SUMMARY}")
     return 0
 
@@ -271,9 +280,17 @@ def build_parser() -> argparse.ArgumentParser:
             help="ignore minutes with fewer error lines than this after them (default 10)",
         )
 
-    sub.add_parser("range", help="time span of the loaded log").set_defaults(func=cmd_range)
+    def add_dataset(sp):
+        sp.add_argument(
+            "--dataset", choices=sorted(DATASETS), default=SERVED_DATASET, help="default: HDFS_v1"
+        )
+
+    rg = sub.add_parser("range", help="time span of the loaded log")
+    add_dataset(rg)
+    rg.set_defaults(func=cmd_range)
 
     sg = sub.add_parser("suggest", help="candidate deploy times")
+    add_dataset(sg)
     add_windows(sg)
     add_suggest_options(sg)
     sg.set_defaults(func=cmd_suggest)
@@ -282,15 +299,14 @@ def build_parser() -> argparse.ArgumentParser:
     when = r.add_mutually_exclusive_group(required=True)
     when.add_argument("--at", type=parse_time, help='deploy time, e.g. "2008-11-10 21:00"')
     when.add_argument("--suggested", type=int, help="use candidate N from the suggest list")
+    add_dataset(r)
     add_windows(r)
     add_suggest_options(r)
     r.add_argument("--spike-ratio", type=float, default=3.0, help="share growth (default 3)")
     r.add_argument("--min-count", type=int, default=10, help="lines after for a spike (10)")
     r.add_argument("--all-templates", action="store_true", help="also show non-error templates")
     r.add_argument("--no-save", action="store_true", help="print only, do not save")
-    r.add_argument(
-        "--no-explain", action="store_true", help="skip the model summary (no Ollama needed)"
-    )
+    r.add_argument("--no-explain", action="store_true", help="skip the model summary")
     r.set_defaults(func=cmd_run)
 
     rs = sub.add_parser("runs", help="list saved diffs")
@@ -305,6 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_config_env()
     args = build_parser().parse_args(argv)
     return args.func(args, load_settings())
 

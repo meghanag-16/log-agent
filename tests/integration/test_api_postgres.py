@@ -27,7 +27,9 @@ from log_agent.deploy_diff.windows import WindowSpec, run_diff
 from log_agent.detection import store as detection_store
 from log_agent.detection.metrics import Metrics
 from log_agent.ingestion.batch import ingest
+from log_agent.llm.router import Routed
 from log_agent.mcp_server.server import build_server
+from log_agent.sources import FileSource, StoredSource
 
 pytestmark = pytest.mark.integration
 
@@ -49,13 +51,15 @@ CREATE SCHEMA {d};
 CREATE TABLE {d}.template_error_flags AS
     SELECT dataset, template_id, template, count(*) AS n_lines, min(ts) AS first_ts,
            max(ts) AS last_ts, array_agg(DISTINCT level) AS levels,
+           count(*) FILTER (WHERE template ILIKE '%exception%') AS n_error_lines,
            false AS level_is_error, template ILIKE '%exception%' AS text_is_error,
            template ILIKE '%exception%' AS is_error
     FROM {r}.raw_logs JOIN {r}.templates USING (dataset, template_id)
     GROUP BY dataset, template_id, template;
 CREATE TABLE {d}.template_minute_counts AS
     SELECT dataset, date_trunc('minute', ts) AS minute, template_id, count(*) AS n_lines,
-           count(*) FILTER (WHERE is_error) AS n_error_lines
+           count(*) FILTER (WHERE is_error) AS n_error_lines,
+           count(*) FILTER (WHERE level = 'FATAL') AS n_fatal_lines
     FROM {r}.raw_logs JOIN {d}.template_error_flags USING (dataset, template_id)
     GROUP BY 1, 2, 3;
 CREATE TABLE {d}.minute_totals AS
@@ -96,7 +100,8 @@ def _explanation(kind, target, summary, source="model", **more):
     return AgentResult(
         kind=kind, target_id=target, explanation=Explanation(**ANSWER | {"summary": summary}),
         runbook_ids=["write-pipeline-exception"], tools_called=["get_anomaly"], masked_entities=0,
-        prompt_chars=10, latency_ms=12.0, raw_output={"summary": summary}, source=source, **more,
+        prompt_chars=10, latency_ms=12.0, raw_output={"summary": summary}, source=source, model="m",
+        **more,
     )  # fmt: skip
 
 
@@ -150,7 +155,7 @@ def served(settings, tmp_path_factory, request):
                                  problems=["not JSON"], injection_flags=[{"where": "line 1"}])),
             ("diff_answer", _explanation("diff", ids["diff"], "diff answer")),
         ):  # fmt: skip
-            ids[name] = str(agent_store.save_explanation(conn, s.agent_schema, answer, "m"))
+            ids[name] = str(agent_store.save_explanation(conn, s.agent_schema, answer))
         yield s, ids
     finally:
         for schema in (base, s.dbt_schema, s.detection_schema, s.diff_schema, s.agent_schema):
@@ -172,10 +177,10 @@ def get(served, tmp_path):
 
 def _agent(s, embed, answer=ANSWER):
     def factory(settings, use_cache):
-        def generate(prompt):
+        def generate(*_):
             if answer is None:
                 raise ModelUnavailable("model is not running")
-            return dict(answer)
+            return Routed(dict(answer), "fake", "model", 0)
 
         return LogAgent(s, generate=generate, embed=embed, cache=None)
 
@@ -515,12 +520,11 @@ def test_mcp_tools_say_what_is_missing(served, fake_embed):
         ("run_deploy_diff", {"at": "yesterday"}),
         ("run_deploy_diff", {"at": "2008-11-09 20:36"}),
         ("run_deploy_diff", {"at": "2008-11-09 20:42", "before_minutes": 0}),
-        ("search_runbooks", {"query": "x"}),
     ])  # fmt: skip
     for text, expected in zip(got, [
         "not flagged", "has no log lines", "template 999 does not exist", "does not exist",
         "no no_such_model runs", "Invalid isoformat", "the before window has no log lines",
-        "at least 1 minute", "log-agent-explain index",
+        "at least 1 minute",
     ], strict=True):  # fmt: skip
         assert expected in text
     empty = _settings(s, "test_never_created")
@@ -534,3 +538,62 @@ def test_mcp_tools_say_what_is_missing(served, fake_embed):
         got, ["detect train", "detect train", "dbt build", "log-agent-diff run"], strict=True
     ):
         assert expected in text
+
+
+def test_a_stored_log_answers_the_checks_like_its_file(served, fake_embed, fixtures_dir):
+    s, _ = served
+    stored, file = StoredSource(s, "HDFS_v1"), FileSource(fixtures_dir / "hdfs_sample.log")
+
+    def facts(source):
+        [i] = source.incidents
+        lines = [ln["line_no"] for ln in source.lines(start=i.start, end=i.end, errors_only=True)]
+        before = source.lines(last_line=52, limit=2, newest=True)
+        found = source.lines(text="Got exception")
+        diff = source.compare(i.start, 5, 1)
+        return (
+            i.severity, i.start, i.n_lines, i.n_errors, len(i.new), lines,
+            [ln["line_no"] for ln in before], [ln["line_no"] for ln in found],
+            diff.lines_before, diff.lines_after, len(diff.changes),
+        )  # fmt: skip
+
+    assert facts(stored) == facts(file)
+    assert facts(stored)[:7] == (
+        "medium",
+        datetime(2008, 11, 9, 20, 42),
+        5,
+        2,
+        2,
+        [53, 54],
+        [51, 52],
+    )
+    [incident] = stored.incidents
+    failing = incident.patterns[0]
+    assert [ln["line_no"] for ln in stored.variants(failing, 5, incident)] == [53]
+    # A sample is some of the lines, and the same ones each time.
+    every = [ln["line_no"] for ln in stored.lines(limit=1000)]
+    third = [ln["line_no"] for ln in stored.lines(limit=1000, one_in=3)]
+    assert set(third) < set(every) and 0 < len(third) < len(every) * 2 / 3
+    assert third == [ln["line_no"] for ln in stored.lines(limit=1000, one_in=3)]
+    [bgl] = StoredSource(s, "BGL").incidents  # 30 FATAL lines
+    assert (bgl.severity, bgl.n_fatal) == ("high", 30)
+
+    async def ask(name, args):
+        async with Client(build_server(s, embed=fake_embed)) as client:
+            return await call_tool(client, name, args)
+
+    overview = anyio.run(ask, "log_overview", {"log": "bgl"})
+    assert (overview["n_lines"], overview["incidents_by_severity"]) == (30, {"high": 1})
+
+    async def missing():
+        async with Client(build_server(s, embed=fake_embed)) as client:
+            with pytest.raises(ToolCallError, match="incident 2 does not exist"):
+                await call_tool(client, "get_incident", {"log": "HDFS_v1", "incident": 2})
+
+    anyio.run(missing)
+    # Runbooks that are not indexed are searched as files, and the answer says so.
+    found = anyio.run(ask, "search_runbooks", {"query": "Power Good signal deactivated"})
+    assert found["hits"][0]["runbook_id"] == "bgl-hardware-fault"
+    query = {"query": "Power Good signal deactivated", "log": "HDFS_v1"}
+    for_hdfs = anyio.run(ask, "search_runbooks", query)["hits"]
+    assert not [h for h in for_hdfs if h["runbook_id"].startswith("bgl-")]
+    assert "log-agent-explain index" in found["note"]

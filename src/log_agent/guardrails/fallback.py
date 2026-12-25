@@ -13,7 +13,7 @@ from typing import Any
 
 from log_agent.agent.schemas import Explanation
 
-NO_CAUSE = "Not inferred: the local model gave no valid answer, so no cause is claimed."
+NO_CAUSE = "Not inferred: no model gave a valid answer, so no cause is claimed."
 
 
 def _short(text: str, limit: int = 160) -> str:
@@ -21,21 +21,21 @@ def _short(text: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def _first_step(hits: list[dict[str, Any]]) -> str | None:
-    """First bullet or sentence of the best-ranked "Next steps" section, if retrieved."""
+def runbook_steps(hits: list[dict[str, Any]], limit: int = 3) -> list[str]:
+    """The first bullets or sentences of the best-ranked "Next steps" section, if one was
+    retrieved."""
     for h in hits:
         if "next" in h["section"].lower():
-            for raw in h["text"].splitlines():
-                line = raw.strip().lstrip("-*0123456789. ").strip()
-                if line:
-                    return f"{_short(line, 300)} (runbook {h['runbook_id']})"
-    return None
+            lines = [raw.strip().lstrip("-*0123456789. ").strip() for raw in h["text"].splitlines()]
+            found = [f"{_short(ln, 300)} (runbook {h['runbook_id']})" for ln in lines if ln]
+            if found:
+                return found[:limit]
+    return []
 
 
 def _step(hits: list[dict[str, Any]], default: str) -> str:
-    step = _first_step(hits)
-    if step:
-        return step
+    if steps := runbook_steps(hits, 1):
+        return steps[0]
     if hits:
         return f"Follow the runbook '{hits[0]['title']}' ({hits[0]['runbook_id']})."
     return default
@@ -87,28 +87,7 @@ def for_diff(context: dict[str, Any], hits: list[dict[str, Any]]) -> Explanation
     return Explanation(summary=summary, likely_cause=_cause(hits), suggested_next_step=step)
 
 
-def for_file(context: dict[str, Any], hits: list[dict[str, Any]]) -> Explanation:
-    f = context["file"]
-    errors = [e for e in f["events"] if e.get("is_error")]
-    summary = (
-        f"{f['file']}: {f['n_events']:,} lines read, {f['n_error_lines']:,} of them in "
-        f"{len(errors)} error message pattern(s)"
-    )
-    if errors:
-        top = max(errors, key=lambda e: e["count"])
-        summary += (
-            f"; the most frequent is '{_short(top['template'])}' ({top['count']:,}x, first "
-            f"at line {top['first_line_no']})."
-        )
-    else:
-        summary += "."
-    step = _step(hits, "Open the first error line and read the lines just before it.")
-    return Explanation(summary=summary, likely_cause=_cause(hits), suggested_next_step=step)
-
-
 def build(kind: str, context: dict[str, Any], hits: list[dict[str, Any]]) -> Explanation:
     if kind == "anomaly":
         return for_anomaly(context, hits)
-    if kind == "file":
-        return for_file(context, hits)
     return for_diff(context, hits)

@@ -309,7 +309,7 @@ def create_app(
         save: bool = True,
     ) -> dict[str, Any]:
         """Explain a flagged block (target_id = block id) or a saved deploy-diff
-        (kind=diff, target_id = diff id) with the local model, runbook retrieval and every
+        (kind=diff, target_id = diff id) with a model, runbook retrieval and every
         guardrail. Takes tens of seconds on a CPU unless the answer is cached."""
         with reader() as conn:  # a clear 404 before the model is involved
             if kind == "anomaly":
@@ -398,7 +398,7 @@ def create_app(
     @app.post("/diff", tags=["deploy-diff"])
     def diff(body: DiffRequest) -> dict[str, Any]:
         """Compare the window before a (simulated) deploy time with the window after it,
-        save the diff, and ask the local model for its summary. The diff is kept even
+        save the diff, and ask the model for its summary. The diff is kept even
         when the model fails; the reason is returned in explain_error."""
         with writer() as conn:
             if body.suggested is not None:

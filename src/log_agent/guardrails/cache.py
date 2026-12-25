@@ -8,10 +8,11 @@ same way. An answer is reused when the facts the model would see are the same:
 - deploy-diff: the same changed error templates with the same counts and the same line
   totals and error shares.
 
-The key also holds the model name and PROMPT_VERSION, so a new model or a changed
-prompt never serves an old answer, and the runbook text hashes, so editing a runbook
-invalidates the answers that used it. Timestamps, block ids and detector scores are not
-part of the key: two blocks with the same counts get the same explanation.
+The key also holds PROMPT_VERSION and the kind of model ("cloud", or the name of the local
+model), so a changed prompt or model setup never serves an old answer, and the runbook text
+hashes, so editing a runbook invalidates the answers that used it. Timestamps, block ids and
+detector scores are not part of the key: two blocks with the same counts get the same
+explanation.
 
 Only answers that came from the model, passed every check and had no flagged lines are
 stored. The agent only reads the cache (read-only connection); the command line writes
@@ -31,9 +32,9 @@ from log_agent import db
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS {schema}.explanation_cache (
-    cache_key      text        PRIMARY KEY,  -- sha256 of the facts, model and prompt version
+    cache_key      text        PRIMARY KEY,  -- sha256 of the facts, kind of model, prompt
     kind           text        NOT NULL CHECK (kind IN ('anomaly', 'diff')),
-    llm_model      text        NOT NULL,
+    llm_model      text        NOT NULL,  -- "provider:model" that wrote the answer
     prompt_version text        NOT NULL,
     template_ids   integer[]   NOT NULL,   -- templates the answer is about
     explanation    jsonb       NOT NULL,   -- summary, likely_cause, suggested_next_step
@@ -114,7 +115,7 @@ class PgCache:
             with db.connect_readonly(self._url, self._timeout) as conn:
                 row = conn.execute(
                     sql.SQL(
-                        "SELECT explanation, runbook_ids FROM {}.explanation_cache "
+                        "SELECT explanation, runbook_ids, llm_model FROM {}.explanation_cache "
                         "WHERE cache_key = %s"
                     ).format(sql.Identifier(self._schema)),
                     (key,),
@@ -123,7 +124,7 @@ class PgCache:
             return None
         if row is None:
             return None
-        return {"explanation": row[0], "runbook_ids": list(row[1])}
+        return {"explanation": row[0], "runbook_ids": list(row[1]), "model": row[2]}
 
 
 def put(

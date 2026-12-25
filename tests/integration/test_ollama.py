@@ -2,8 +2,10 @@
 
 import pytest
 
-from log_agent import ollama_client
+from log_agent.agent.investigate import Investigator
 from log_agent.checks import check_ollama
+from log_agent.llm.embeddings import embed
+from log_agent.sources import FileSource, SourceCache
 
 pytestmark = [pytest.mark.integration, pytest.mark.ollama]
 
@@ -14,16 +16,19 @@ def test_models_pulled(settings):
 
 
 def test_embedding_has_fixed_dimension(settings):
-    vecs = ollama_client.embed(settings.ollama_host, settings.embed_model, ["a", "b c d"])
+    vecs = embed(settings.ollama_host, settings.embed_model, ["a", "b c d"], timeout=60)
     assert len(vecs) == 2
     assert len(vecs[0]) == len(vecs[1]) > 0
 
 
-def test_llm_returns_json(settings):
-    out = ollama_client.generate_json(
-        settings.ollama_host,
-        settings.llm_model,
-        'Reply with a JSON object with one key "status" set to "ok".',
-    )
-    assert isinstance(out, dict)
-    assert "status" in out
+def test_local_model_writes_a_report_that_passes_the_checks(
+    settings, fixtures_dir, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("LOG_AGENT_HOME", str(tmp_path))
+    for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    logs = SourceCache(settings, lambda path: path)
+    logs.add(FileSource(fixtures_dir / "hdfs_sample.log"))
+    result = Investigator(settings, logs=logs).investigate("hdfs_sample.log")
+    assert result.source == "model", result.problems
+    assert result.model.startswith("ollama:") and result.report.evidence

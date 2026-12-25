@@ -58,12 +58,12 @@ def explain_diff(
 def _save(conn: psycopg.Connection, settings: Settings, result: AgentResult) -> uuid.UUID:
     schema = settings.agent_schema
     store.create_tables(conn, schema)
-    explanation_id = store.save_explanation(conn, schema, result, settings.llm_model)
+    explanation_id = store.save_explanation(conn, schema, result)
     if result.source == "cache" and result.cache_key:
         cache.record_hit(conn, schema, result.cache_key)
     elif result.cacheable and result.cache_key:
         cache.put(
-            conn, schema, result.cache_key, result.kind, settings.llm_model,
+            conn, schema, result.cache_key, result.kind, result.model,
             prompts.PROMPT_VERSION, template_ids(result.kind, result.context),
             result.explanation.model_dump(), result.runbook_ids,
         )  # fmt: skip
@@ -71,8 +71,8 @@ def _save(conn: psycopg.Connection, settings: Settings, result: AgentResult) -> 
 
 
 SOURCE_NOTE = {
-    "model": "local model",
-    "cache": "explanation cache (same templates and counts as an earlier answer)",
+    "model": "model",
+    "cache": "explanation cache (same templates and counts as an earlier answer) by",
     "fallback": "rule-based fallback (the model gave no valid answer)",
 }
 
@@ -88,7 +88,8 @@ def format_result(result: AgentResult, explanation_id: uuid.UUID | None) -> list
         f"runbooks used:  {', '.join(result.runbook_ids) or '-'}",
         f"tools called:   {', '.join(result.tools_called)}",
         f"masked values:  {result.masked_entities} replaced by masking before the model call",
-        f"answer from:    {SOURCE_NOTE[result.source]}, model calls: {result.attempts}",
+        f"answer from:    {SOURCE_NOTE[result.source]} {result.model or ''}".rstrip()
+        + f", model calls: {result.attempts}",
     ]
     for problem in result.problems:
         lines.append(f"rejected:       {problem}")

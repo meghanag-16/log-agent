@@ -54,6 +54,11 @@ class Pattern:
         return self.n_errors > 0
 
     @property
+    def mostly_errors(self) -> bool:
+        """At least half of its lines are errors: the rule for a whole pattern, as in dbt."""
+        return self.n_errors > 0 and 2 * self.n_errors >= self.count
+
+    @property
     def fingerprint(self) -> str:
         """The same for the same problem in another log: a hash of the fixed words of
         the pattern, so it does not depend on which values happened to vary."""
@@ -187,7 +192,9 @@ class Analyzer:
         self.n_errors += is_error
         if rec.level:
             self._levels[rec.level] += 1
-        self._windows.add(rec.line_no, ev.ts, ev.template_id, is_error)
+        self._windows.add(
+            rec.line_no, ev.ts, ev.template_id, is_error, is_fatal=rec.level == "FATAL"
+        )
         p = self._patterns.get(ev.template_id)
         if p is None:
             p = self._patterns[ev.template_id] = Pattern(

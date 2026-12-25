@@ -1,6 +1,10 @@
 """log-agent: find the problems in a log file or a running program.
 
-  log-agent analyze app.log            # a log file of any format, or - for stdin
+  log-agent analyze app.log            # incidents and errors of a log file, or - for stdin
+  log-agent investigate app.log        # the agent explains the most severe incident
+  log-agent investigate BGL --incident 3
+  log-agent ask app.log "when did the disk errors start?"
+  log-agent compare app.log --at "2026-01-31 14:00"   # before and after a release
   log-agent watch --file server.log    # follow a log file
   log-agent watch -- python app.py     # run a program and watch what it prints
   log-agent fixed 3f2a9c81d0be "restarted the database"   # note what fixed a problem
@@ -8,8 +12,9 @@
   log-agent providers                  # configured models and limits
   log-agent setup                      # create the settings file for API keys
 
-analyze and watch need no database and no model. Settings are read from the environment
-and from ~/.log-agent/config.env (KEY=VALUE lines).
+A log is a file of any format, or one of the stored datasets HDFS_v1 and BGL. analyze,
+compare and watch need no model. Settings are read from the environment and from
+~/.log-agent/config.env (KEY=VALUE lines).
 """
 
 from __future__ import annotations
@@ -27,9 +32,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
+import psycopg
+
+from log_agent.config import load_settings
+from log_agent.detection.incidents import SEVERITIES, Incident, find_incidents
 from log_agent.llm.budget import Budget
 from log_agent.llm.catalog import CATALOG
 from log_agent.llm.providers import load_providers
+from log_agent.mcp_server import log_checks, tools
 from log_agent.memory import IncidentMemory
 from log_agent.pipeline.analysis import (
     Analysis,
@@ -39,7 +49,8 @@ from log_agent.pipeline.analysis import (
     analyse_file,
     encoding_of,
 )
-from log_agent.state import state_dir
+from log_agent.sources import FileSource, LogSource, SourceCache, StoredSource, dataset_name
+from log_agent.state import load_config_env, state_dir
 
 CONFIG_TEMPLATE = """# log-agent settings. Lines are KEY=VALUE; the environment overrides them.
 # Cloud models are optional. Leave a key empty to not use that provider.
@@ -53,6 +64,9 @@ OPENROUTER_API_KEY=
 # Local model (Ollama).
 OLLAMA_HOST=http://localhost:11434
 LLM_MODEL=qwen3:1.7b
+# Which models write reports, and which cloud models pick the agent's checks:
+# LLM_FIX_ORDER=groq,gemini,openrouter,ollama
+# LLM_PLAN_ORDER=groq,gemini,openrouter
 """.replace(
     "{model_lists}",
     "\n".join(
@@ -60,22 +74,6 @@ LLM_MODEL=qwen3:1.7b
         for name, models in CATALOG.items()
     ),
 )
-
-
-def load_config_env(path: Path | None = None) -> None:
-    path = path or state_dir() / "config.env"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key, value = key.strip(), value.strip().strip('"').strip("'")
-        if value and key not in os.environ:
-            os.environ[key] = value
 
 
 # --- output -----------------------------------------------------------------------------
@@ -105,8 +103,37 @@ def print_problem(p: Pattern, source: str, known: dict[str, Any] | None, out: Te
     print(f"  id: {p.fingerprint}", file=out)
 
 
+def print_incidents(incidents: list[Incident], patterns: dict[int, Pattern], limit: int) -> None:
+    if not incidents:
+        print("No incidents: no FATAL lines, new error patterns, spikes or unusual windows.")
+        return
+    count = {s: sum(i.severity == s for i in incidents) for s in SEVERITIES}
+    print(f"\n{len(incidents):,} incident(s): "
+          + ", ".join(f"{n:,} {s}" for s, n in count.items() if n))  # fmt: skip
+    for i in incidents[:limit]:
+        at = (
+            f"{_time(i.start)} to {_time(i.end)}"
+            if i.start
+            else f"lines {i.first_line}-{i.last_line}"
+        )
+        why = [f"{i.n_fatal:,} FATAL"] if i.n_fatal else []
+        why += [f"{len(i.new)} new"] if i.new else []
+        why += [f"{len(i.spike)} spiking"] if i.spike else []
+        why += ["unusual volume or mix"] if i.unusual else []
+        print(f"  {i.number}. {i.severity:<8} {at}  {i.n_errors:,} error lines ({', '.join(why)})")
+        if i.patterns:
+            print(f"     {patterns[i.patterns[0]].template[:150]}")
+    if len(incidents) > limit:
+        print(f"  {len(incidents) - limit:,} more (--limit shows more)")
+
+
 def print_analysis(
-    a: Analysis, source: str, known: dict[str, Any], limit: int, window_minutes: int
+    a: Analysis,
+    incidents: list[Incident],
+    source: str,
+    known: dict[str, Any],
+    limit: int,
+    window_minutes: int,
 ) -> None:
     print(
         f"{source}: {a.n_lines:,} lines, format {a.format}, {len(a.patterns):,} patterns, "
@@ -115,13 +142,18 @@ def print_analysis(
     if a.first_ts:
         print(f"from {_time(a.first_ts)} to {_time(a.last_ts)}, {len(a.windows):,} time windows "
               f"of {window_minutes} min with lines")  # fmt: skip
+    by_id = {p.template_id: p for p in a.patterns}
     if not a.errors:
         print("No error lines found.")
+        if incidents:  # windows that stand out without an error line
+            print_incidents(incidents, by_id, limit)
         return
     worst = max(a.windows, key=lambda w: w.n_errors, default=None)
     if worst is not None and worst.n_errors and len(a.windows) > 1:
         at = _time(worst.start) if worst.start else f"lines {worst.first_line}-{worst.last_line}"
         print(f"most errors in one window: {worst.n_errors:,} of {worst.n_lines:,} lines, {at}")
+    print_incidents(incidents, by_id, limit)
+    print("\nError patterns, the most frequent first:")
     for p in a.errors[:limit]:
         print_problem(p, source, known.get(p.fingerprint), sys.stdout)
     if len(a.errors) > limit:
@@ -133,6 +165,8 @@ def print_analysis(
 
 def cmd_analyze(args: argparse.Namespace) -> int:
     started = time.perf_counter()
+    if dataset_name(args.file) and not Path(args.file).is_file():
+        return _analyze_stored(args)
     if args.file == "-":
         source = "stdin"
         a = analyse((line.rstrip("\r\n") for line in sys.stdin), args.window)
@@ -144,11 +178,127 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         source = path.name
         a = analyse_file(path, args.window, args.last)
     known = {} if args.no_memory else IncidentMemory().record(a.errors, source)
+    incidents = find_incidents(a.windows, args.window)
     if args.json:
         seconds = round(time.perf_counter() - started, 2)
-        print(json.dumps({"source": source, "seconds": seconds, "known": known, **a.as_dict()}))
+        print(
+            json.dumps(
+                {
+                    "source": source,
+                    "seconds": seconds,
+                    "known": known,
+                    **a.as_dict(),
+                    "incidents": [i.as_dict() for i in incidents],
+                }
+            )
+        )
     else:
-        print_analysis(a, source, known, args.limit, args.window)
+        print_analysis(a, incidents, source, known, args.limit, args.window)
+    return 0
+
+
+def _analyze_stored(args: argparse.Namespace) -> int:
+    source = open_log(args)
+    if args.json:
+        incidents = [i.as_dict() for i in source.incidents]
+        print(json.dumps(log_checks.log_overview(source) | {"incidents": incidents}))
+        return 0
+    o = log_checks.log_overview(source)
+    print(f"{source.name}: {o['n_lines']:,} lines, {o['n_patterns']:,} patterns, "
+          f"{o['n_errors']:,} error lines in {o['n_error_patterns']:,} patterns, "
+          f"from {o['first_ts']} to {o['last_ts']}")  # fmt: skip
+    print_incidents(source.incidents, source.patterns, args.limit)
+    return 0
+
+
+# --- investigate, ask, compare ------------------------------------------------------------
+
+
+def open_log(args: argparse.Namespace) -> LogSource:
+    """The log the command names: a file, or a stored dataset by its name."""
+    path = Path(args.file)
+    if path.is_file():
+        return FileSource(path, minutes=args.window, last=args.last)
+    if name := dataset_name(args.file):
+        return StoredSource(load_settings(), name, args.window)
+    raise ValueError(f"{args.file} is not a file, and not HDFS_v1 or BGL")
+
+
+def _run_agent(args: argparse.Namespace, run: Callable[[Any, str], Any]) -> int:
+    from log_agent.agent.investigate import Investigator  # slow to import
+
+    source = open_log(args)
+    settings = load_settings()
+    logs = SourceCache(settings, tools.resolve_path, args.window)
+    logs.add(source)
+    if not args.json:
+        print("Running the checks and asking a model (a local one can take a few minutes)...")
+    result = run(Investigator(settings, logs=logs), source.name)
+    if args.json:
+        print(json.dumps(result.as_dict()))
+    else:
+        print_investigation(result)
+    return 0
+
+
+def cmd_investigate(args: argparse.Namespace) -> int:
+    return _run_agent(args, lambda agent, log: agent.investigate(log, args.incident))
+
+
+def cmd_ask(args: argparse.Namespace) -> int:
+    return _run_agent(args, lambda agent, log: agent.ask(log, args.question))
+
+
+def print_investigation(r: Any) -> None:
+    report = r.report
+    if r.question:
+        print(f"\n{report.answer}")
+    else:
+        print(f"\nIncident {r.incident} of {r.log}")
+        print(f"summary:      {report.summary}")
+        print(f"likely cause: {report.likely_cause}")
+        print(f"confidence:   {report.confidence}")
+        print("next steps:")
+        for n, step in enumerate(report.next_steps, start=1):
+            print(f"  {n}. {step}")
+        past = next((e.result for e in r.evidence if e.check == "past_incidents"), {})
+        for k in past.get("known", []):
+            seen = k["last_seen"] and f"seen in {k['seen_in_other_logs']} other log(s), last in "
+            notes = [f"{seen}{k['last_seen']}"] if seen else []
+            notes += [f"fixed before by: {k['fixed_by']}"] if k["fixed_by"] else []
+            if notes:
+                print(f"known problem: {k['template'][:100]}: {'; '.join(notes)}")
+        if r.problem_id:
+            print(f'when solved:  log-agent fixed {r.problem_id} "what fixed it"')
+    print("\nchecks (* = used in the answer):")
+    for e in r.evidence:
+        mark = "*" if e.id in report.evidence else " "
+        shown = ", ".join(f"{k}={' '.join(str(v).split())[:60]}" for k, v in e.args.items())
+        failed = "" if e.ok else f"  FAILED: {e.text}"
+        print(f" {mark}{e.id} {e.check}({shown}), chosen by: {e.chosen_by}{failed}")
+    by = r.model or "rules, because no model gave a valid answer"
+    print(f"\nanswered by {by} in {r.seconds:.1f} s; runbooks: {', '.join(r.runbook_ids) or '-'}; "
+          f"{r.masked_values} values masked")  # fmt: skip
+    for flag in r.injection_flags:
+        print(f"WITHHELD from the model ({', '.join(flag['rules'])}): {flag['text'][:120]}")
+    for note in [*r.problems, *r.warnings]:
+        print(f"note: {note}")
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    out = log_checks.compare_before_after(open_log(args), args.incident, args.at, args.minutes)
+    if args.json:
+        print(json.dumps(out))
+        return 0
+    print(f"{args.minutes} minutes before and after {out['compared_at']}: "
+          f"{out['lines_before']:,} -> {out['lines_after']:,} lines, error lines "
+          f"{out['error_share_before']:.2%} -> {out['error_share_after']:.2%}")  # fmt: skip
+    if not out["changes"]:
+        print("No error pattern is new, gone or far more frequent.")
+    for c in out["changes"]:
+        ratio = f", share of lines x{c['share_ratio']:g}" if c["share_ratio"] else ""
+        print(f"  {c['change']:<8} {c['n_before']:,} -> {c['n_after']:,}{ratio}: "
+              f"{c['template'][:150]}")  # fmt: skip
     return 0
 
 
@@ -365,21 +515,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    def common(sp: argparse.ArgumentParser) -> None:
+    def window(sp: argparse.ArgumentParser) -> None:
         sp.add_argument(
             "--window", type=_positive, default=1, help="time window length in minutes (1)"
         )
+
+    def common(sp: argparse.ArgumentParser) -> None:
+        window(sp)
         sp.add_argument(
             "--no-memory", action="store_true", help="do not remember or look up past problems"
         )
 
-    a = sub.add_parser("analyze", help="find the problems in a log file")
-    a.add_argument("file", help="log file, or - for stdin")
+    a = sub.add_parser("analyze", help="find the incidents and errors of a log")
+    a.add_argument("file", help="log file, HDFS_v1 or BGL, or - for stdin")
     a.add_argument("--last", type=_positive, help="read only the last N lines of the file")
-    a.add_argument("--limit", type=_positive, default=10, help="error patterns to print (10)")
+    a.add_argument(
+        "--limit", type=_positive, default=10, help="incidents and patterns to print (10)"
+    )
     a.add_argument("--json", action="store_true", help="print everything as one JSON document")
     common(a)
     a.set_defaults(func=cmd_analyze)
+
+    def on_log(name: str, func: Callable[[argparse.Namespace], int], text: str):
+        sp = sub.add_parser(name, help=text)
+        sp.add_argument("file", help="log file, HDFS_v1 or BGL")
+        sp.add_argument("--last", type=_positive, help="read only the last N lines of a file")
+        sp.add_argument("--json", action="store_true", help="print one JSON document")
+        window(sp)
+        sp.set_defaults(func=func)
+        return sp
+
+    i = on_log("investigate", cmd_investigate, "let the agent explain an incident of a log")
+    i.add_argument("--incident", type=_positive, default=1, help="its number in analyze (1)")
+    q = on_log("ask", cmd_ask, "ask a question about a log in plain words")
+    q.add_argument("question")
+    c = on_log("compare", cmd_compare, "error patterns before and after a time or an incident")
+    where = c.add_mutually_exclusive_group(required=True)
+    where.add_argument("--at", help='a time such as a release, "YYYY-MM-DD HH:MM"')
+    where.add_argument("--incident", type=_positive, help="the start of this incident")
+    c.add_argument("--minutes", type=_positive, default=60, help="minutes on each side (60)")
 
     w = sub.add_parser("watch", help="follow a log file, or run a program, and report problems")
     w.add_argument("--file", help="follow this log file instead of running a program")
@@ -410,7 +584,11 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (LookupError, ValueError, RuntimeError, OSError, psycopg.Error) as exc:
+        print(f"log-agent: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

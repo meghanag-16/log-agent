@@ -1,4 +1,5 @@
 # Network timeout, reset or unreachable DataNode
+Systems: HDFS, Hadoop
 
 ## Log signs
 - java.net.SocketTimeoutException: <*> millis timeout while waiting for channel to be ready for read

@@ -20,6 +20,7 @@ from log_agent.detection import store as detection_store
 from log_agent.detection.metrics import Metrics
 from log_agent.guardrails import cache, roles
 from log_agent.ingestion.batch import ingest
+from log_agent.llm.router import Routed
 from log_agent.mcp_server.server import build_server
 
 pytestmark = pytest.mark.integration
@@ -173,7 +174,7 @@ def test_agent_through_reader_role_with_cache_and_injection(reader, runbooks_dir
     def agent():
         return LogAgent(
             s,
-            generate=lambda p: prompts.append(p) or ANSWER,
+            generate=lambda p, *_: prompts.append(p) or Routed(ANSWER, "fake", "model", 0),
             server=build_server(s, embed=fake_embed),
         )
 
@@ -205,7 +206,7 @@ def test_model_down_gives_a_stored_fallback(loaded, runbooks_dir, fake_embed):
     conn, s = loaded
     _flag(conn, s, [FAILING])
 
-    def down(prompt):
+    def down(*_):
         raise ModelUnavailable("connection refused")
 
     agent = LogAgent(s, generate=down, server=build_server(s, embed=fake_embed))

@@ -67,7 +67,7 @@ class FakeProvider(Provider):
         self.replies = list(replies)
         self.calls = 0
 
-    def chat(self, system, user, json_mode=True):
+    def chat(self, system, user, options=None):
         self.calls += 1
         r = self.replies.pop(0)
         if isinstance(r, Exception):
@@ -87,6 +87,17 @@ def test_fix_goes_to_cloud_first_and_triage_to_local(tmp_path):
     r = _router(tmp_path, groq=groq, ollama=local)
     assert r.run("fix", "s", "u", lambda d: d).provider == "groq"
     assert r.run("triage", "s", "u", lambda d: d).provider == "ollama"
+
+
+def test_checks_are_planned_by_lite_cloud_models_only(tmp_path):
+    strong, lite = _model("groq", "big", True, [GOOD]), _model("groq", "small", False, [GOOD])
+    local = FakeProvider("ollama", False, [GOOD])
+    r = _router(tmp_path, **{strong.name: strong, lite.name: lite}, ollama=local)
+    r.run("plan", "s", "u", lambda d: d)
+    assert (strong.calls, lite.calls) == (0, 1)
+    with pytest.raises(NoModelAvailable):
+        _router(tmp_path, ollama=local).run("plan", "s", "u", lambda d: d)
+    assert local.calls == 0
 
 
 def test_rate_limit_moves_on_and_cools_down(tmp_path):

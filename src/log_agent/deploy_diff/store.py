@@ -15,6 +15,7 @@ import psycopg
 from psycopg import sql
 
 from log_agent.deploy_diff.windows import DiffResult
+from log_agent.ingestion.datasets import SERVED_DATASET
 
 _DDL = """
 CREATE SCHEMA IF NOT EXISTS {schema};
@@ -23,7 +24,7 @@ CREATE TABLE IF NOT EXISTS {schema}.diff_runs (
     diff_id            uuid             PRIMARY KEY,
     created_at         timestamptz      NOT NULL DEFAULT now(),
     deploy_at          timestamp        NOT NULL,  -- same zone-less clock as the log lines
-    deploy_label       text             NOT NULL,  -- 'simulated deploy' for HDFS_v1
+    deploy_label       text             NOT NULL,  -- 'simulated deploy': the stored logs name none
     time_source        text             NOT NULL CHECK (time_source IN ('typed', 'suggested')),
     before_minutes     integer          NOT NULL,
     after_minutes      integer          NOT NULL,
@@ -38,6 +39,8 @@ CREATE TABLE IF NOT EXISTS {schema}.diff_runs (
 
 -- Databases created before the summary came from the agent had it as NOT NULL.
 ALTER TABLE {schema}.diff_runs ALTER COLUMN summary DROP NOT NULL;
+-- Diffs saved before BGL could be compared are all about HDFS_v1.
+ALTER TABLE {schema}.diff_runs ADD COLUMN IF NOT EXISTS dataset text NOT NULL DEFAULT 'HDFS_v1';
 
 CREATE TABLE IF NOT EXISTS {schema}.diff_templates (
     diff_id      uuid             NOT NULL REFERENCES {schema}.diff_runs ON DELETE CASCADE,
@@ -68,6 +71,7 @@ def save_diff(
     summary: str | None = None,
     time_source: str = "typed",
     label: str = "simulated deploy",
+    dataset: str = SERVED_DATASET,
 ) -> uuid.UUID:
     diff_id = uuid.uuid4()
     s = sql.Identifier(schema)
@@ -75,13 +79,13 @@ def save_diff(
     with conn.transaction(), conn.cursor() as cur:
         cur.execute(
             sql.SQL(
-                "INSERT INTO {}.diff_runs (diff_id, deploy_at, deploy_label, time_source, "
+                "INSERT INTO {}.diff_runs (diff_id, dataset, deploy_at, deploy_label, time_source, "
                 "before_minutes, after_minutes, spike_ratio, min_count, lines_before, "
                 "lines_after, error_lines_before, error_lines_after, summary) VALUES "
-                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
             ).format(s),
             (
-                diff_id, w.at, label, time_source, w.before_minutes, w.after_minutes,
+                diff_id, dataset, w.at, label, time_source, w.before_minutes, w.after_minutes,
                 result.spike_ratio, result.min_count, result.lines_before, result.lines_after,
                 result.error_lines_before, result.error_lines_after, summary,
             ),

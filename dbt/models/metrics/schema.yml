@@ -2,9 +2,11 @@ version: 2
 
 models:
   - name: template_minute_counts
-    description: Log lines and error lines per template per minute and dataset.
+    description: Log lines, error lines and FATAL lines per template per minute and dataset.
     columns:
       - name: n_lines
+        data_tests: [not_null]
+      - name: n_fatal_lines
         data_tests: [not_null]
     data_tests:
       - unique_combination:

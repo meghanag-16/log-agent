@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS {schema}.explanations (
     kind                text        NOT NULL CHECK (kind IN ('anomaly', 'diff')),
     target_id           text        NOT NULL,  -- block id, or diff id (or window) for a diff
     run_id              uuid,                  -- detection run of an anomaly
-    llm_model           text        NOT NULL,
+    llm_model           text        NOT NULL,  -- "provider:model", or none (fallback)
     summary             text        NOT NULL,
     likely_cause        text        NOT NULL,
     suggested_next_step text        NOT NULL,
@@ -91,7 +91,6 @@ def save_explanation(
     conn: psycopg.Connection,
     schema: str,
     result: AgentResult,
-    llm_model: str,
 ) -> uuid.UUID:
     explanation_id = uuid.uuid4()
     e = result.explanation
@@ -106,7 +105,8 @@ def save_explanation(
                 "%s, %s, %s, %s, %s)"
             ).format(sql.Identifier(schema)),
             (
-                explanation_id, result.kind, result.target_id, result.run_id, llm_model,
+                explanation_id, result.kind, result.target_id, result.run_id,
+                result.model or "none",
                 e.summary, e.likely_cause, e.suggested_next_step, result.runbook_ids,
                 result.tools_called, result.masked_entities, result.prompt_chars,
                 result.latency_ms, json.dumps(result.raw_output), result.source,

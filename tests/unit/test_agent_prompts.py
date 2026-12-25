@@ -79,20 +79,17 @@ def test_long_lists_are_cut_and_say_how_much_is_missing():
     def tail(text, start):
         return [ln for ln in text.splitlines() if ln.startswith(start)]
 
-    event = SEQUENCE["events"][0] | {"first_line_no": 1}
-    line = SEQUENCE["lines"][0] | {"line_no": 1}
+    event, line = SEQUENCE["events"][0], SEQUENCE["lines"][0]
     for extra in (0, 3):
         events = [event] * (prompts.MAX_EVENTS + extra)
         lines = [line] * (prompts.MAX_LINES + extra)
         seq = SEQUENCE | {"events": events, "lines": lines, "n_events": len(lines)}
-        file = {"file": "a.log", "read": "last", "n_events": len(lines), "total_lines": 99,
-                "n_error_lines": 1, "format": "HDFS", "events": events, "lines": lines}  # fmt: skip
         changes = [DIFF["changes"][0]] * (prompts.MAX_CHANGES + extra)
         more = [f"- ... {extra} more templates"] if extra else []
         more_lines = [f"... {extra} more lines"] if extra else []
-        for text in (prompts.render_anomaly(ANOMALY, seq), prompts.render_file(file)):
-            assert tail(text, "- ...") == more and tail(text, "... ") == more_lines
-            assert len(tail(text, "- ")) == prompts.MAX_EVENTS + len(more)
+        text = prompts.render_anomaly(ANOMALY, seq)
+        assert tail(text, "- ...") == more and tail(text, "... ") == more_lines
+        assert len(tail(text, "- ")) == prompts.MAX_EVENTS + len(more)
         text = prompts.render_diff(DIFF | {"changes": changes})
         assert len(tail(text, "- new")) == prompts.MAX_CHANGES
         assert tail(text, "- ...") == (
@@ -106,13 +103,7 @@ def test_example_lines_are_shown_with_what_is_known_about_them():
     bare = line | {"ts": None, "level": None, "component": None}
     text = prompts.render_anomaly(ANOMALY, SEQUENCE | {"lines": [line, bare]})
     assert "First log lines of the block:\n2008-11-10 20:00:00 WARN dfs.X: slow disk" in text
-    file = {"file": "a.log", "read": "last", "n_events": 2, "total_lines": 2, "n_error_lines": 1,
-            "format": "HDFS", "lines": [line, bare],
-            "events": [{"count": 2, "levels": [], "is_error": True, "first_line_no": 7,
-                        "template": "slow disk"}]}  # fmt: skip
-    text = prompts.render_file(file)
-    assert "- 2x [?, error, line 7] slow disk" in text
-    assert "7: 2008-11-10 20:00:00 WARN dfs.X: slow disk" in text and "None" not in text
+    assert "None" not in text
 
 
 def test_retry_tells_the_model_why_its_answer_was_rejected():

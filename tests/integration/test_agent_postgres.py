@@ -21,6 +21,7 @@ from log_agent.deploy_diff.windows import DiffResult, TemplateChange, WindowSpec
 from log_agent.detection import store as detection_store
 from log_agent.detection.metrics import Metrics
 from log_agent.ingestion.batch import ingest
+from log_agent.llm.router import Routed
 from log_agent.mcp_server import tools
 from log_agent.mcp_server.server import build_server
 
@@ -171,7 +172,7 @@ def test_whole_agent_run_through_the_mcp_server(loaded, runbooks_dir, fake_embed
     prompts = []
     agent = LogAgent(
         s,
-        generate=lambda p: prompts.append(p) or ANSWER,
+        generate=lambda p, *_: prompts.append(p) or Routed(ANSWER, "fake", "model", 0),
         server=build_server(s, embed=fake_embed),
     )
     result, eid = service.explain_anomaly(conn, s, agent, FAILING)
@@ -222,7 +223,9 @@ def test_diff_summary_comes_from_the_agent(loaded, runbooks_dir, fake_embed):
     )
     agent = LogAgent(
         s,
-        generate=lambda p: ANSWER | {"summary": "Replication timed out after the deploy."},
+        generate=lambda *_: Routed(
+            ANSWER | {"summary": "Replication timed out after the deploy."}, "fake", "model", 0
+        ),
         server=build_server(s, embed=fake_embed),
     )
     out, eid = service.explain_diff(conn, s, agent, diff_id=diff_id)

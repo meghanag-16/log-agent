@@ -18,7 +18,7 @@ from log_agent.dashboard import client, ui
 MODEL_NAMES = {"random_forest": "Random forest", "isolation_forest": "Isolation Forest"}
 SPLIT_NAMES = {"time": "chronological split", "random": "random split"}
 SOURCE_NOTE = {
-    "model": "answered by the local model",
+    "model": "answered by a model",
     "cache": "reused from an earlier identical case",
     "fallback": "rule-based answer (the model gave no valid answer)",
 }
@@ -60,7 +60,7 @@ def _header(report: dict | None) -> None:
     st.markdown(
         "A local AIOps analyst for the HDFS_v1 logs. It parses every line into message "
         "templates, flags HDFS blocks that behave unlike normal ones, groups them by the "
-        "errors they share, and a small local model explains each group: what happened, "
+        "errors they share, and a language model explains each group: what happened, "
         "why, and what to check first."
     )
     if report is None:
@@ -136,7 +136,7 @@ def _explain_block(block_id: str, run_id: str | None) -> dict | None:
     return ui.action(
         "explain",
         lambda: client.post(f"/explain/{block_id}", run_id=run_id, slow=True),
-        "The local model is reading the block (tens of seconds on a CPU)...",
+        "The model is reading the block (tens of seconds on a CPU)...",
     )
 
 
@@ -239,7 +239,7 @@ def _explain_rise(rank: int) -> dict | None:
     return ui.action(
         "diff",
         lambda: client.post("/diff", {"suggested": rank, "top": max(rank, 3)}, slow=True),
-        "The local model is comparing the two hours...",
+        "The model is comparing the two hours...",
     )
 
 
@@ -290,7 +290,7 @@ def _run_all(report: dict) -> None:
     if total == 0:
         st.toast("Everything is already explained.", icon=":material/check:")
         return
-    bar = st.progress(0.0, text=f"Explaining {total} item(s) with the local model...")
+    bar = st.progress(0.0, text=f"Explaining {total} item(s) with a model...")
     done = 0
     for inc in todo_causes:
         _explain_block(inc["example_block"], run["run_id"] if run else None)
@@ -357,7 +357,7 @@ def render() -> None:
         st.markdown(
             "The same agent is an MCP server. Add it to VS Code (`.vscode/mcp.json`), "
             "Cursor or Claude Code, then ask the assistant to *explain the log file I have "
-            "open*. It calls `explain_log_file` with the file's path; the file is read and "
+            "open*. It calls `investigate_log` with the file's path; the file is read and "
             "masked on this machine and only the answer goes back to the IDE."
         )
         st.code(IDE_CONFIG, language="json")

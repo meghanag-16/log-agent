@@ -13,9 +13,11 @@ import sys
 import uvicorn
 
 from log_agent.api.app import create_app
+from log_agent.state import load_config_env
 
 
 def main() -> int:
+    load_config_env()
     host = os.getenv("API_HOST", "127.0.0.1")
     port = int(os.getenv("API_PORT", "8000"))
     uvicorn.run(create_app(), host=host, port=port, log_level="info")

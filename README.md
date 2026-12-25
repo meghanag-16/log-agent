@@ -1,9 +1,9 @@
 # log-agent
 
 An AI log analyst. It reads a log file of any format or a running program, groups the
-lines into message patterns, finds the errors and shows when they started. On stored logs
-it also detects anomalies, compares two time windows and explains both with a language
-model and runbooks. It is evaluated on two labelled Loghub datasets: HDFS_v1 (11,175,629
+lines into message patterns and finds the incidents: when something went wrong, how severe it
+is and what changed. An agent then investigates an incident with read-only checks, runbooks
+and a language model, or answers a question about the log. It is evaluated on two labelled Loghub datasets: HDFS_v1 (11,175,629
 lines) and BGL (4,747,963 lines).
 
 ## What it does
@@ -12,20 +12,24 @@ lines) and BGL (4,747,963 lines).
 |---|---|
 | One pipeline for any log: format detection, masking, message patterns, error marking and time windows. The 16 Loghub formats, common application formats (Python logging, log4j, Spring Boot), web server logs, JSON lines and plain text | built |
 | `log-agent` command: analyse a file, follow a file or a running program, no database needed | built |
-| Incident memory: a problem seen before is shown with when it was last seen and what fixed it | built |
+| Incidents in any log: FATAL lines, new error patterns, spikes and unusual time windows, grouped and ranked critical, high, medium or low, without labels or training | built |
+| Investigation agent: a cloud model picks up to 5 of 9 read-only checks per incident (a fixed order is the backup), and a report gives the likely cause, confidence, evidence and next steps | built |
+| Questions about a log in plain language, answered from the same checks | built |
+| Before and after: error patterns that are new, gone or more frequent after an incident or a typed release time, for any log with times | built |
+| Incident memory: a problem seen before is shown with when it was last seen, the cause suggested in another log and what fixed it | built |
 | Stack traces from Python, Java, JavaScript/Node, Go and .NET kept together as one error, with the place that threw it | built |
 | Idempotent ingestion of HDFS_v1, BGL and own logs in batches | built |
 | Drain3 parsing into templates, parameters and per-block sequences in PostgreSQL | built |
 | PII masking: regex at ingest, Microsoft Presidio for text sent to a model | built |
 | Data-quality checks as dbt tests | built |
-| Anomaly detection: Isolation Forest baseline and random forest on per-block event-count vectors, scored against the HDFS labels | built |
+| Anomaly detection on HDFS_v1 blocks: Isolation Forest baseline and random forest on per-block event-count vectors, scored against the HDFS labels | built |
 | Deploy-diff: new, vanished and spiking error templates between two time windows, with suggested deploy times | built |
-| Local LLM explanations (Ollama) with retrieval over hand-written runbooks in pgvector, through read-only MCP tools, for anomalous blocks and deploy-diffs | built |
+| Explanations of anomalous blocks and deploy-diffs, with retrieval over 17 hand-written runbooks in pgvector, through read-only MCP tools | built |
 | Guardrails: schema validation with retry and a rule-based fallback, answer checks, flagging of injected instructions in log lines, a SELECT-only database role, time limits on every model, tool and query call, explanation cache per template | built |
 | FastAPI service over every feature (ingest, anomalies, explain, deploy-diff, retrieval, guardrails) and a one-page Streamlit dashboard of what the agent found: causes, explanations, fixes, metrics | built |
-| MCP tools that analyse and explain a log file of any format from an MCP client (VS Code, Cursor, Claude Code) | built |
-| Budgets for the free tiers of Groq, OpenRouter and Gemini, counted per model | built |
-| Anomaly detection and model explanations for any log, evals in CI | planned |
+| MCP tools that check and investigate a log of any format from an MCP client (VS Code, Cursor, Claude Code) | built |
+| Model router: free tiers of Groq, OpenRouter and Gemini within their limits, counted per model, with local Ollama as the backup | built |
+| Incidents, log upload and questions in the dashboard, scored explanations, evals in CI | planned |
 
 ## What makes it different
 
@@ -33,6 +37,19 @@ lines) and BGL (4,747,963 lines).
   `log-agent` command all use one pipeline (`src/log_agent/pipeline`), so a line gets the
   same pattern, the same error mark and the same time window wherever it comes in. An
   end-to-end test checks that the in-memory windows equal the ones dbt builds.
+- Incidents need no labels and no training. An error pattern is a spike only when it has 3
+  times its usual rate and 3 times its usual share of all lines, so neither a busy nor a
+  quiet hour looks like one (on HDFS_v1 this drops 1,053 candidate spikes to 199). What came later never changes whether a window was new or a
+  spike. On BGL these rules reach F1 0.778 where a search for error words reaches 0.186.
+- The investigation agent decides what to look at, inside limits: only read-only checks, at
+  most 5 of them, and the log's name is filled in by the program, never by the model. A
+  choice that does not exist, is repeated or cannot be read is dropped, and without a cloud
+  model the checks run in a fixed order, because a 1-3B local model picks tools unreliably.
+- Every claim has a source. Results of checks are numbered (E1, E2, ...), the report must cite
+  them, and an answer that cites evidence that does not exist is rejected.
+- Examples show what differs. For a pattern, the agent sees its different texts with their
+  shares instead of the first lines, which are often copies of one another.
+- Runbooks written for one system are only used for logs of that system.
 - An error word is not taken for an error. "total of 3 ddr error(s) detected and
   corrected" at INFO is a normal line; "received exception java.io.IOException" at INFO is
   a failure. One rule decides by level first and by text second, and a test keeps its SQL
@@ -66,12 +83,12 @@ lines) and BGL (4,747,963 lines).
   block sequence, template, run or read a deploy-diff, runbook search), and every tool
   opens a connection with default_transaction_read_only=on, so a write fails even if a
   tool had a bug. The same server runs on its own over stdio for any MCP client.
-- The agent's flow is a fixed LangGraph graph (collect facts, retrieve runbooks, mask,
-  generate, validate) instead of letting a 1.7B model choose tools, so the same input
-  gives the same tool calls and the CPU cost stays predictable.
+- Explanations of a flagged block or a saved deploy-diff use a fixed LangGraph graph
+  (collect facts, retrieve runbooks, mask, generate, validate): these always need the same
+  facts, so the same input gives the same tool calls.
 - Answers are forced into one shape twice: the Pydantic schema is sent to Ollama as a
-  JSON schema (structured outputs), and the reply is validated by the same Pydantic model
-  (summary, likely cause, suggested next step).
+  JSON schema (structured outputs), and every reply, local or cloud, is validated by the same
+  Pydantic model.
 - Presidio masks every log template and log line separately before a prompt is built.
   Masking the whole prompt was tried first: spaCy's small model then tagged words of the
   prompt itself (for example "Templates") as person names.
@@ -92,7 +109,7 @@ lines) and BGL (4,747,963 lines).
   in other words; the keyword ranking finds rare exact words such as "PacketResponder"
   or "Interrupted" that a small embedding model blurs. `RETRIEVAL_MODE` switches between
   vector, keyword and hybrid, and `eval --mode all` compares the three.
-- Deploy-diff summaries are written by the local model from the diff and the retrieved
+- Deploy-diff summaries are written by a model from the diff and the retrieved
   runbooks; a diff is still saved when the model is down, and can be explained later.
 - Log lines are treated as untrusted input. Every template and line is checked against
   injection rules (instruction overrides, role changes, prompt probes, attempts to write
@@ -120,8 +137,8 @@ lines) and BGL (4,747,963 lines).
   grants right after every dbt rebuild.
 - Explanations are cached in PostgreSQL per template profile: two blocks with the same
   templates and the same counts (the vector the detector scores) share one answer. The
-  key also covers the template texts, the retrieved runbook sections, the model and the
-  prompt version, so a changed runbook, model or prompt never serves a stale answer.
+  key also covers the template texts, the retrieved runbook sections, the kind of
+  model (cloud or local) and the prompt version, so a changed runbook, model or prompt never serves a stale answer.
 - The prompt shows the model one example answer (about a different incident, marked
   as not to be copied), because a small model follows a shown example more reliably
   than a written description. It also explains that a "template" is a kind of log
@@ -146,15 +163,53 @@ lines) and BGL (4,747,963 lines).
   runbooks used and how many of its blocks the HDFS labels confirm. Below that: the
   minutes where the error share rose most, each with a model summary, and the detection
   and explanation numbers. One button explains everything that has no answer yet.
-- Two MCP tools take the path of a log file: `analyze_log_file` returns masked facts
-  (patterns with their first line numbers, counts, error lines first) and
-  `explain_log_file` runs the agent on it with the local model. Nothing is stored, and
-  files outside the allowed folder (`LOG_FILES_ROOT`) are refused.
+- Every check of the agent is also an MCP tool that takes the path of a log file, HDFS_v1 or
+  BGL, and `investigate_log` runs the whole agent. Nothing is stored, and files outside the
+  allowed folder (`LOG_FILES_ROOT`) are refused.
 - Each batch is one transaction: rows, block links, templates, the Drain3 parser state
   and the resume checkpoint are committed together, so template IDs stay stable across
   restarts and a crash never leaves a half-written batch.
 
 ## Results
+
+Incidents on BGL (4,747,963 lines, 27,670 one-minute windows with lines). A window is
+positive when it has a line the operators labelled as an alert. Scores are on the newest 20%
+of the windows (5,534, of which 385 positive); `log-agent-detect windows` prints them:
+
+| Method | Labels used | Precision | Recall | F1 |
+|---|---|---|---|---|
+| Any line with an error word | none | 0.103 | 1.000 | 0.186 |
+| Any error line (the project's error rule) | none | 0.546 | 1.000 | 0.706 |
+| **Incident rules** | none | 0.644 | 0.982 | **0.778** |
+| Incident rules, only FATAL or new patterns | none | 0.701 | 0.982 | 0.818 |
+| Isolation Forest on pattern counts | only the anomaly share | 0.469 | 0.239 | 0.317 |
+| Random forest on pattern counts | yes | 0.988 | 0.431 | 0.600 |
+
+The limits are not tuned to this log: with a minimum of 5, 10, 20 or 50 lines and a ratio of 2,
+3, 5 or 10, the rules reach F1 0.744 to 0.810 on the test part.
+
+The random forest misses alerts of kinds it never saw in training; the rules flag them because
+they are new. Window size, scored per minute so that sizes can be compared (chosen on the
+training part):
+
+| Window | F1 per minute, training part | F1 per minute, test part |
+|---|---|---|
+| 1 minute (default) | 0.623 | 0.778 |
+| 5 minutes | 0.505 | 0.631 |
+| 10 minutes | 0.464 | 0.558 |
+| 30 minutes | 0.388 | 0.444 |
+| 60 minutes | 0.330 | 0.365 |
+
+Grouped, the stored BGL log has 1,027 incidents, and together they cover 1,812 of the 1,838
+minutes with an operator alert. The severity follows the alerts:
+
+| Severity | Incidents | With an operator alert |
+|---|---|---|
+| Critical | 641 | 504 (79%) |
+| High | 306 | 220 (72%) |
+| Medium | 80 | 5 (6%) |
+
+HDFS_v1 has 24 incidents (5 high, 19 medium).
 
 Template grouping accuracy on the Loghub 2k samples (`log-agent-ingest accuracy`): a line is
 correct only when the lines sharing its template are exactly the lines sharing its true
@@ -256,25 +311,20 @@ and build in 9.5 s on an existing load. Loading 1,000,000 lines ran at 20,500 to
 lines per second with the indexes and 22,600 to 22,900 without, so the difference is
 within run-to-run noise.
 
-Agent on the full HDFS_v1 dataset, on the laptop (Ollama in Docker on the CPU,
-qwen3:1.7b for answers, qwen3-embedding:0.6b for retrieval, 8 runbooks in 31 sections).
-
-Runbook retrieval on 24 labelled queries (evals/runbook_retrieval.csv), runbook level,
+Runbook retrieval on 41 labelled queries over 17 runbooks (67 sections, qwen3-embedding:0.6b),
 by search mode (`log-agent-explain eval --mode all`; hybrid is the default):
 
 | Mode | hit@1 | hit@3 | MRR |
 |---|---|---|---|
-| Vector (pgvector cosine) | 0.75 | 0.96 | 0.84 |
-| Keyword (PostgreSQL full-text) | 0.62 | 0.88 | 0.76 |
-| Hybrid (reciprocal rank fusion of both) | 0.83 | 0.96 | 0.89 |
+| Vector (pgvector cosine) | 0.90 | 1.00 | 0.94 |
+| Keyword (PostgreSQL full-text) | 0.76 | 0.90 | 0.84 |
+| Hybrid (reciprocal rank fusion of both) | 0.88 | 0.98 | 0.93 |
 
-Neither mode alone matches the fusion: keyword search is weaker overall, but it ranks
-rare exact words such as "PacketResponder ... Interrupted" first, which the vector search
-missed, and fusing the two lifted hit@1 from 0.75 to 0.83.
+Vector and hybrid differ by one query, which is too little to call either better. The queries
+and the runbooks have the same author, so expect lower scores on questions from others.
 
-Ablation: adding one plain-English sentence to two runbooks about the lines that were
-missed ("PacketResponder ... Interrupted", "Starting thread to transfer block") moved
-hit@3 from 0.92 to 0.96 and MRR from 0.83 to 0.84; hit@1 stayed at 0.75.
+Agent on the full HDFS_v1 dataset, on the laptop (Ollama in Docker on the CPU, qwen3:1.7b for
+answers, measured with the 8 HDFS runbooks).
 
 Time per explanation, end to end (MCP tool calls, retrieval, Presidio, model call,
 validation), single runs:
@@ -318,12 +368,25 @@ Any log file or program (no database, Docker or model needed):
 
 ```
 uv sync
-uv run log-agent analyze app.log                 # patterns, errors and when they happened
+uv run log-agent analyze app.log                 # incidents, errors and when they happened
 uv run log-agent analyze app.log --last 50000    # only the end of a large file
 uv run log-agent analyze app.log --json          # everything, for scripts
+uv run log-agent compare app.log --at "2026-01-31 14:00" --minutes 30   # before and after a release
+uv run log-agent compare app.log --incident 1    # what changed when incident 1 started
 uv run log-agent watch --file server.log         # follow a file, report each new error once
 uv run log-agent watch -- python app.py          # run a program and watch what it prints
 uv run log-agent fixed <id> "restarted the database"   # note what fixed a problem
+```
+
+The agent needs a model: a free cloud key, or Ollama (below). Without one it still runs the
+checks and answers by rules, and says so.
+
+```
+uv run log-agent setup                           # creates ~/.log-agent/config.env for the keys
+uv run log-agent providers                       # models that are configured
+uv run log-agent investigate app.log             # the most severe incident
+uv run log-agent investigate app.log --incident 3
+uv run log-agent ask app.log "when did the disk errors start?"
 ```
 
 Remembered problems are in `~/.log-agent/incidents.json`; `--no-memory` skips it.
@@ -367,12 +430,21 @@ uv run --env-file .env log-agent-detect train --split random
 uv run --env-file .env log-agent-detect ablation              # both models on both splits
 uv run --env-file .env log-agent-detect runs                  # stored runs with test metrics
 uv run --env-file .env log-agent-detect anomalies --test-only # top flagged blocks of the latest run
+uv run --env-file .env log-agent-detect windows               # incident rules on BGL, tables above
 ```
 
 Results are stored in PostgreSQL (schema `detection`: `model_runs` and `anomalies`) and
 trained models in `data/models/`.
 
-Deploy-diff (needs the dbt build above):
+The stored datasets work in every `log-agent` command by name:
+
+```
+uv run --env-file .env log-agent analyze BGL
+uv run --env-file .env log-agent investigate BGL --incident 1
+uv run --env-file .env log-agent ask HDFS_v1 "which blocks could not be deleted?"
+```
+
+Deploy-diff (needs the dbt build above; add `--dataset BGL` for BGL):
 
 ```
 uv run --env-file .env log-agent-diff range                     # time span of the log
@@ -388,7 +460,8 @@ Options for `run`: `--spike-ratio` (default 3: share of all lines grows at least
 `--no-save`. Diffs are stored in schema `deploy_diff` (`diff_runs`, `diff_templates`).
 Which templates count as errors is decided by the rule in `src/log_agent/logs/errors.py`.
 
-Explanations with the local model (needs both Ollama models, the dbt build, a detection
+Explanations of blocks and deploy-diffs (needs the embedding model, a cloud key or the local
+model, the dbt build, a detection
 run and, for `diff`, a saved diff):
 
 ```
@@ -481,7 +554,7 @@ For the log file tools, add the MCP server to an editor's MCP settings, for exam
 ```
 
 Then ask the assistant, for example, "explain the log file I have open". It calls
-`explain_log_file` with the file's path (the last 20,000 lines by default).
+`investigate_log` with the file's path.
 
 Lint and tests:
 
@@ -498,11 +571,21 @@ creates and checks the SELECT-only role, and runs the integration and end-to-end
 
 ## Limitations
 
-- `log-agent analyze` and `watch` show findings without a model explanation, and anomaly
-  detection, comparison and the dashboard work on HDFS_v1 only.
+- The API and the dashboard still show HDFS_v1 only; incidents, investigations and questions
+  are in the `log-agent` command and the MCP tools. `watch` reports errors, not incidents.
+- The incident rules were set while looking at the whole BGL log, so the score on its newest
+  part may be a little optimistic, and no second log with line labels confirms it.
+- About a third of the flagged BGL minutes have errors that the operators did not label as
+  alerts. "New" means new in this log: in a short extract every pattern is new.
+- Incidents and comparisons use what is in the text. A log without times has incidents by line
+  numbers, but no before and after.
+- With a cloud key set, masked log lines, patterns and questions are sent to that provider.
+  Remove the keys to keep everything on the machine.
 - Logs in a format that is not recognised are read as plain lines: patterns and errors are
   still found, but the component is not, and the level and time only when they are written
   in a common way.
+- A cited id proves that the evidence exists, not that the model read it correctly. The quality
+  of the reports has not been scored yet, so check the cited lines before acting on a report.
 - A log without a year in its times (syslog, for example) is dated from the year 2000.
 - Stored parameters are re-derived only for templates that changed during a load, at the
   end of that load. While a run is in progress, lines of a template
@@ -530,8 +613,8 @@ creates and checks the SELECT-only role, and runs the integration and end-to-end
   missed, and a normal line that uses such a word can still be marked.
 - Shares can be skewed by one very large template: at the top suggested time a single
   error template is about 70% of all lines, which lowers every other template's share.
-- The runbooks are general HDFS guidance written for this project, not an operator's
-  real runbooks, and they cover eight failure types. Anything outside them gets an
+- The runbooks are general guidance written for this project, not an operator's
+  real runbooks, and they cover 17 failure types. Anything outside them gets an
   answer from the model's own knowledge, which a 1.7B model may get wrong.
 - The quality of the explanations is not measured yet.
 - The injection rules are regular expressions, also run on a normalised copy of the

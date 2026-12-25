@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -20,6 +21,7 @@ from psycopg import sql
 
 from log_agent.agent import runbooks
 from log_agent.deploy_diff.windows import DiffResult, WindowSpec, run_diff, truncate_to_minute
+from log_agent.ingestion import datasets
 from log_agent.ingestion.datasets import SERVED_DATASET
 from log_agent.pipeline.analysis import analyse, analyse_file, read_lines
 from log_agent.pipeline.lines import Event
@@ -272,12 +274,14 @@ def run_deploy_diff(
     spike_ratio: float = 3.0,
     min_count: int = 10,
     errors_only: bool = True,
+    dataset: str = SERVED_DATASET,
 ) -> dict[str, Any]:
     """Compute a diff without saving it (the tool is read-only)."""
     when = truncate_to_minute(datetime.fromisoformat(at.strip()))
     result = run_diff(
-        conn, dbt_schema, WindowSpec(when, before_minutes, after_minutes), spike_ratio, min_count
-    )
+        conn, dbt_schema, WindowSpec(when, before_minutes, after_minutes), spike_ratio, min_count,
+        datasets.get(dataset).name,
+    )  # fmt: skip
     return diff_to_dict(result, errors_only)
 
 
@@ -351,8 +355,13 @@ def search_runbooks(
     embed_model: str,
     k: int = 4,
     mode: runbooks.RetrievalMode = "hybrid",
+    without: Sequence[str] = (),
 ) -> dict[str, Any]:
-    hits = runbooks.search(conn, agent_schema, query, embed, embed_model, k, mode)
+    hits = runbooks.search(conn, agent_schema, query, embed, embed_model, k, mode, without)
+    return _hits(query, hits)
+
+
+def _hits(query: str, hits: list[runbooks.SearchHit]) -> dict[str, Any]:
     return {
         "query": query,
         "hits": [
@@ -366,6 +375,13 @@ def search_runbooks(
             for h in hits
         ],
     }
+
+
+def search_runbook_files(query: str, k: int = 4, without: Sequence[str] = ()) -> dict[str, Any]:
+    """The same answer from the runbook files, without a database or an embedding model."""
+    chunks = runbooks.load_runbooks(runbooks.runbooks_dir())
+    chunks = [c for c in chunks if c.runbook_id not in without]
+    return _hits(query, runbooks.search_files(chunks, query, k))
 
 
 # --- a log file on this machine ---------------------------------------------------------

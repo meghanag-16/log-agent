@@ -4,6 +4,7 @@ dbt builds its models and runs every data-quality test in throwaway schemas,
 which are dropped afterwards.
 """
 
+import dataclasses
 import shutil
 from pathlib import Path
 
@@ -11,11 +12,13 @@ import pytest
 from dbt.cli.main import dbtRunner
 from psycopg import sql
 
+from log_agent.config import load_settings
 from log_agent.ingestion.batch import ingest
 from log_agent.ingestion.labels import load_labels
 from log_agent.logs.errors import is_error
 from log_agent.parsing.template_parser import extract_params, variable_positions
 from log_agent.pipeline.analysis import analyse_file
+from log_agent.sources import StoredSource
 
 pytestmark = pytest.mark.e2e
 
@@ -104,6 +107,12 @@ def test_ingest_then_dbt_build(ingest_schema, fixtures_dir, monkeypatch, tmp_pat
         ).fetchall()
         memory = analyse_file(fixtures_dir / "loghub" / "BGL.log")
         assert stored == [(w.start, w.n_lines) for w in memory.windows]
+        source = StoredSource(
+            dataclasses.replace(load_settings(), readonly_database_url=None), "BGL"
+        )
+        counts = [(w.start, w.n_errors, w.n_fatal) for w in source.windows]
+        assert counts == [(w.start, w.n_errors, w.n_fatal) for w in memory.windows]
+        assert sum(w.n_fatal for w in memory.windows) > 0
         flags = conn.execute(
             sql.SQL(
                 "SELECT template, level, error_by_level OR error_by_text FROM {a}.template_levels "

@@ -1,4 +1,5 @@
 # Write pipeline failure while receiving a block
+Systems: HDFS, Hadoop
 
 ## Log signs
 - writeBlock <BLOCK_ID> received exception java.io.IOException: Could not read from stream

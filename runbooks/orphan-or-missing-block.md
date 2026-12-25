@@ -1,4 +1,5 @@
 # Block not found or not belonging to any file
+Systems: HDFS, Hadoop
 
 ## Log signs
 - WARN dfs.FSDataset: Unexpected error trying to delete block <BLOCK_ID>. BlockInfo not found in volumeMap.

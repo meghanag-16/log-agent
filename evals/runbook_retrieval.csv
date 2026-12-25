@@ -23,3 +23,20 @@ Error templates changed after a deploy. 3 new error templates appeared and 1 spi
 error share of all lines jumped after the deploy time,error-spike-after-deploy
 Receiving block <BLOCK_ID> src: /<IP> dest: /<IP> then PacketResponder <*> for block <BLOCK_ID> terminating then Received block <BLOCK_ID> of size <*> from /<IP>,normal-block-lifecycle
 BLOCK* NameSystem.allocateBlock: <*> <BLOCK_ID> and Verification succeeded for <BLOCK_ID>,normal-block-lifecycle
+connect() failed (111: Connection refused) while connecting to upstream,service-unreachable
+could not translate host name to address: Name or service not known,service-unreachable
+remaining connection slots are reserved: too many clients already,slow-or-overloaded-service
+Lock wait timeout exceeded; try restarting transaction,slow-or-overloaded-service
+write error: No space left on device,resource-exhausted
+java.lang.OutOfMemoryError: Java heap space,resource-exhausted
+Failed password for invalid user <*> from <IP> port <*> ssh2,access-denied
+x509: certificate has expired or is not yet valid,access-denied
+Traceback (most recent call last): KeyError: <*>,crash-or-bad-release
+container exited with code 1 restarting,crash-or-bad-release
+ciod: Error reading message prefix on CioStream socket to <IP>:<*> Link has been severed,bgl-application-io
+ciod: Error loading <*> invalid or missing program image No such file or directory,bgl-application-io
+data TLB error interrupt,bgl-kernel-interrupt
+rts: kernel terminated for reason <*>,bgl-kernel-interrupt
+Lustre mount FAILED : <*> : block_id : location,bgl-file-system-mount
+Power Good signal deactivated: <*> A service action may be required.,bgl-hardware-fault
+machine check interrupt (bit=<*>): L2 dcache unit <*> parity error,bgl-hardware-fault

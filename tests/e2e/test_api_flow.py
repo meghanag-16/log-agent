@@ -1,7 +1,7 @@
 """The API over a full pipeline, through HTTP requests only after the data is built:
 synthetic log posted to /ingest -> labels -> dbt build -> random forest -> runbooks indexed
 -> every read endpoint -> /explain on a flagged block -> /diff with its summary -> /report
--> the IDE tools analyze_log_file and explain_log_file on the same log file.
+-> the IDE tools analyze_log_file and investigate_log on the same log file.
 
 The LLM and the embedding model are deterministic fakes (the agent flow with the real
 models is covered by test_agent_flow), so this runs without Ollama. Throwaway schemas.
@@ -22,6 +22,7 @@ from log_agent.agent.graph import LogAgent
 from log_agent.api.app import create_app
 from log_agent.detection.runner import run_detection
 from log_agent.ingestion.labels import load_labels
+from log_agent.llm.router import Routed
 
 pytestmark = pytest.mark.e2e
 
@@ -42,7 +43,7 @@ def test_api_over_the_whole_pipeline(
     def fake_agent(settings, use_cache):
         return LogAgent(
             settings,
-            generate=lambda prompt: dict(ANSWER),
+            generate=lambda *_: Routed(dict(ANSWER), "fake", "model", 0),
             embed=hash_embed,
             cache="default" if use_cache else None,
         )
@@ -175,7 +176,7 @@ def test_api_over_the_whole_pipeline(
         assert found.json()["hits"]
         scores = client.get("/runbooks/eval", params={"mode": "keyword"}).json()
         assert 0 <= scores["scores"]["keyword"]["hit@1"] <= 1
-        assert len(client.get("/runbooks").json()["runbooks"]) == 8
+        assert len(client.get("/runbooks").json()["runbooks"]) == 17
 
         scan = client.get("/guardrails/scan").json()
         assert scan["checked"] == len(templates) and scan["flagged"] == []
@@ -191,6 +192,8 @@ def test_api_over_the_whole_pipeline(
         assert any(block_id in i["blocks"] for i in explained_ids)
         assert client.get("/report", params={"run_id": str(uuid.UUID(int=0))}).status_code == 404
 
+        cached = report["cache"]
+
         overview = client.get("/overview").json()
         assert overview["ingestion"]["counts"]["raw_logs"] == len(lines)
         assert overview["runs"] and overview["quality"]["tests_failed"] == 0
@@ -200,10 +203,19 @@ def test_api_over_the_whole_pipeline(
         from mcp import Client
 
         from log_agent.agent.graph import call_tool
+        from log_agent.agent.investigate import Investigator
         from log_agent.mcp_server.server import build_server
 
         monkeypatch.setenv("LOG_FILES_ROOT", str(log_path.parent))
-        server = build_server(s, embed=hash_embed, agent_factory=lambda st: fake_agent(st, False))
+        report = {
+            "summary": "Writes of a block failed.", "likely_cause": "A DataNode reset the link.",
+            "confidence": "low", "evidence": ["E1"], "next_steps": ["Check the DataNode logs."],
+        }  # fmt: skip
+
+        def investigator(st):
+            return Investigator(st, server=server, generate=lambda *_: Routed(report, "f", "m", 0))
+
+        server = build_server(s, embed=hash_embed, agent_factory=investigator)
 
         async def ide_calls():
             async with Client(server) as mcp_client:
@@ -211,15 +223,16 @@ def test_api_over_the_whole_pipeline(
                 outside = await mcp_client.call_tool("analyze_log_file", {"path": "/etc/hosts"})
                 return (
                     await call_tool(mcp_client, "analyze_log_file", args),
-                    await call_tool(mcp_client, "explain_log_file", {"path": log_path.name}),
+                    await call_tool(mcp_client, "investigate_log", {"log": log_path.name}),
                     outside.is_error,
                 )
 
         facts, answer, refused = anyio.run(ide_calls)
         assert facts["n_events"] == min(5000, len(lines))
-        assert answer["summary"] == ANSWER["summary"] and answer["source"] == "model"
+        assert answer["report"]["summary"] == report["summary"] and answer["source"] == "model"
+        assert [e["check"] for e in answer["evidence"]][:2] == ["get_incident", "past_incidents"]
         assert refused
-        assert client.get("/report").json()["cache"] == report["cache"]  # nothing stored
+        assert client.get("/report").json()["cache"] == cached  # nothing stored
     finally:
         for schema in names.values():
             if schema != raw:

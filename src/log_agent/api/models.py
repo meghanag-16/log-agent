@@ -54,7 +54,7 @@ class DiffRequest(BaseModel):
     all_templates: bool = Field(default=False, description="Also return non-error templates.")
     save: bool = True
     explain: bool = Field(
-        default=True, description="Ask the local model for the summary (tens of seconds)."
+        default=True, description="Ask the model for the summary (tens of seconds)."
     )
 
     @model_validator(mode="after")

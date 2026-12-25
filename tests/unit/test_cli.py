@@ -2,6 +2,7 @@
 
 import json
 import queue
+import re
 import socket
 import sys
 import threading
@@ -246,3 +247,49 @@ def test_a_burst_is_counted_in_full_before_it_is_reported():
     q.put(None)
     t.join(5)
     assert counts == [8]
+
+
+def test_incidents_questions_and_comparisons_from_the_command_line(tmp_path, capsys, monkeypatch):
+    """The whole way of a log through every command, with no model to ask."""
+    monkeypatch.setenv("OLLAMA_DISABLED", "1")
+    monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:9")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://x@127.0.0.1:9/x?connect_timeout=1")
+    for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "READONLY_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    path = tmp_path / "BGL.log"
+    line = "- 1 2005.06.03 R02-M1 2005-06-03-15.{:02d}.01.000000 R02-M1 RAS KERNEL {} {}\n"
+    path.write_text(
+        "".join(line.format(m, "INFO", "job started") for m in range(40))
+        + line.format(40, "FATAL", "machine check interrupt")
+    )
+
+    def run(*args):
+        assert cli.main([str(a) for a in args]) == 0
+        return capsys.readouterr().out
+
+    text = run("analyze", path)
+    assert "1 incident(s): 1 high" in text and "1 FATAL, 1 new" in text
+    [incident] = json.loads(run("analyze", path, "--json"))["incidents"]
+    assert incident["start"] == "2005-06-03 15:40:00"
+    text = run("investigate", path)
+    assert "rules, because no model" in text and "*E1 get_incident" in text
+    problem = re.search(r"log-agent fixed (\w+)", text)[1]
+    run("fixed", problem, "replaced the node card")
+    assert "fixed before by: replaced the node card" in run("investigate", path)
+    assert json.loads(run("ask", path, "any machine check?", "--json"))["source"] == "fallback"
+    text = run("compare", path, "--at", "2005-06-03 15:40", "--minutes", 30)
+    assert "30 -> 1 lines" in text and "new" in text and "machine check interrupt" in text
+    # One minute unlike all others is reported although no line in it is an error.
+    calm = [line.format(m, "INFO", "job started") for m in range(60)] * 5
+    calm += [line.format(30, "INFO", f"{w} finished") for w in ("scan", "copy", "boot")] * 900
+    path.write_text("".join(sorted(calm)))
+    text = run("analyze", path)
+    assert "No error lines found." in text and "1 incident(s): 1 low" in text
+    for bad in (
+        ["investigate", path, "--incident", 5],
+        ["investigate", tmp_path / "nothing.log"],
+        ["compare", path, "--at", "yesterday"],
+        ["analyze", "BGL"],  # a stored log without a database
+    ):
+        assert cli.main([str(a) for a in bad]) == 1
+        assert capsys.readouterr().err.startswith("log-agent: ")

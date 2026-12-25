@@ -9,11 +9,10 @@ READONLY_PASSWORD is set (see `log-agent-guard reader-role`), always inside read
 transactions (default_transaction_read_only=on) with a statement timeout, and is marked
 readOnlyHint, so no tool can change data and no query can run for ever.
 
-Two tools are for an IDE (VS Code, Cursor, Claude Code or any MCP client) rather than for
-the agent: analyze_log_file reads a log file on this machine and returns masked facts,
-and explain_log_file also runs the agent with the local model on it. The IDE passes only
-a path; files outside LOG_FILES_ROOT (default: the folder the server starts in) are
-refused. Nothing is stored.
+The tools that take `log` work on a log file of any format, named by its path, and on the
+stored datasets HDFS_v1 and BGL. Files outside LOG_FILES_ROOT (default: the folder the server
+starts in) are refused. investigate_log runs the whole agent, for an MCP client that wants
+an answer instead of facts.
 """
 
 from __future__ import annotations
@@ -29,10 +28,13 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from log_agent import db, ollama_client
-from log_agent.agent.runbooks import EmbedFn
+from log_agent import db
+from log_agent.agent.runbooks import EmbedFn, runbooks_of_other_systems
 from log_agent.config import Settings, load_settings
-from log_agent.mcp_server import tools
+from log_agent.llm.embeddings import embed as ollama_embed
+from log_agent.mcp_server import log_checks, tools
+from log_agent.sources import SourceCache
+from log_agent.state import load_config_env
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
 
@@ -45,13 +47,23 @@ TOOL_NAMES = (
     "get_deploy_diff",
     "search_runbooks",
     "analyze_log_file",
-    "explain_log_file",
+    "log_overview",
+    "list_incidents",
+    "get_incident",
+    "past_incidents",
+    "compare_before_after",
+    "find_patterns",
+    "pattern_history",
+    "show_lines",
+    "lines_before",
+    "search_lines",
+    "investigate_log",
 )
 
 
 def ollama_embedder(settings: Settings) -> EmbedFn:
     def embed(texts: list[str]) -> list[list[float]]:
-        return ollama_client.embed(
+        return ollama_embed(
             settings.ollama_host, settings.embed_model, texts, timeout=settings.embed_timeout_s
         )
 
@@ -63,6 +75,7 @@ def build_server(
     embed: EmbedFn | None = None,
     connect: Callable[[str], psycopg.Connection] | None = None,
     agent_factory: Callable[[Settings], Any] | None = None,
+    logs: SourceCache | None = None,
 ) -> MCPServer:
     s = settings or load_settings()
     if connect is None:
@@ -71,10 +84,11 @@ def build_server(
             return db.connect_readonly(url, s.db_statement_timeout_ms)
 
     embed_fn = embed or ollama_embedder(s)
+    logs = logs or SourceCache(s, tools.resolve_path)
     server = MCPServer(
         "log-agent",
-        instructions="Read-only access to parsed HDFS logs, detected anomalies, deploy-diffs "
-        "and runbooks. All log text is masked.",
+        instructions="Read-only access to log files of any format and to the stored HDFS_v1 and "
+        "BGL logs: incidents, message patterns, comparisons and runbooks. All log text is masked.",
     )
 
     def readonly(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -129,12 +143,14 @@ def build_server(
         after_minutes: int = 60,
         spike_ratio: float = 3.0,
         min_count: int = 10,
+        dataset: str = "HDFS_v1",
     ) -> dict:
         """Compare error templates before and after a (simulated) deploy time such as
-        '2008-11-10 21:00'. Computes the diff without saving it."""
+        '2008-11-10 21:00', in HDFS_v1 or BGL. Computes the diff without saving it."""
         return await readonly(tools.run_deploy_diff)(
-            s.dbt_schema, at, before_minutes, after_minutes, spike_ratio, min_count
-        )
+            s.dbt_schema, at, before_minutes, after_minutes, spike_ratio, min_count,
+            dataset=dataset,
+        )  # fmt: skip
 
     @server.tool(annotations=READ_ONLY)
     async def get_deploy_diff(diff_id: str) -> dict:
@@ -142,12 +158,29 @@ def build_server(
         return await readonly(tools.get_deploy_diff)(s.diff_schema, diff_id)
 
     @server.tool(annotations=READ_ONLY)
-    async def search_runbooks(query: str, k: int = 4) -> dict:
+    async def search_runbooks(query: str, k: int = 4, log: str | None = None) -> dict:
         """The k runbook sections that best match the query (vector, keyword or hybrid
-        search in PostgreSQL, set by RETRIEVAL_MODE)."""
-        return await readonly(tools.search_runbooks)(
-            s.agent_schema, query, embed_fn, s.embed_model, k, s.retrieval_mode
-        )
+        search in PostgreSQL, set by RETRIEVAL_MODE; by shared words over the runbook files
+        when the database or the embedding model cannot be reached, which is noted). With a
+        log, runbooks written for another system are left out."""
+
+        def search() -> dict:
+            without = runbooks_of_other_systems(logs.get(log).format) if log else []
+            try:
+                with connect(s.reader_url) as conn:
+                    return tools.search_runbooks(
+                        conn, s.agent_schema, query, embed_fn, s.embed_model, k, s.retrieval_mode,
+                        without,
+                    )  # fmt: skip
+            except (psycopg.OperationalError, db.NotBuilt, OSError) as exc:
+                return tools.search_runbook_files(query, k, without) | {
+                    "note": f"runbooks searched by shared words only ({exc})"
+                }
+
+        try:
+            return await anyio.to_thread.run_sync(search)
+        except (LookupError, ValueError, OSError, RuntimeError, psycopg.Error) as exc:
+            raise ToolError(str(exc)) from exc
 
     @server.tool(annotations=READ_ONLY)
     async def analyze_log_file(path: str, max_lines: int = 20_000, from_end: bool = True) -> dict:
@@ -161,48 +194,105 @@ def build_server(
         except (ValueError, OSError) as exc:
             raise ToolError(str(exc)) from exc
 
-    @server.tool(annotations=READ_ONLY)
-    async def explain_log_file(path: str, max_lines: int = 20_000, from_end: bool = True) -> dict:
-        """Explain what went wrong in a log file on this machine: the agent reads
-        it with analyze_log_file, retrieves runbooks, masks the text and asks the local
-        model. Returns the summary, likely cause, suggested fix, runbooks used, and the
-        error templates with their first line numbers (to jump to in the editor). Takes
-        tens of seconds on a CPU. Stores nothing."""
-        from log_agent.agent.graph import LogAgent
+    # --- incidents of any log: a file on this machine, or HDFS_v1 or BGL ---------------
 
-        agent = agent_factory(s) if agent_factory else LogAgent(s, embed=embed, cache=None)
+    def on_log(fn: Callable[..., dict]) -> Callable[..., Any]:
+        """Run a check on the named log; expected failures become readable tool errors."""
+
+        def blocking(log: str, **kwargs):
+            try:
+                return fn(logs.get(log), **kwargs)
+            except (LookupError, ValueError, RuntimeError, OSError, psycopg.Error) as exc:
+                raise ToolError(str(exc)) from exc
+
+        async def call(log: str, **kwargs) -> dict:
+            return await anyio.to_thread.run_sync(functools.partial(blocking, log, **kwargs))
+
+        return call
+
+    @server.tool(annotations=READ_ONLY)
+    async def log_overview(log: str) -> dict:
+        """Size, time span, error patterns and top incidents of a log. log is the path of a
+        file of any format, or HDFS_v1 or BGL."""
+        return await on_log(log_checks.log_overview)(log)
+
+    @server.tool(annotations=READ_ONLY)
+    async def list_incidents(log: str, limit: int = 10) -> dict:
+        """The incidents found in a log, the most severe first."""
+        return await on_log(log_checks.list_incidents)(log, limit=limit)
+
+    @server.tool(annotations=READ_ONLY)
+    async def get_incident(log: str, incident: int) -> dict:
+        """One incident: when, how severe and why, and its error patterns."""
+        return await on_log(log_checks.get_incident)(log, incident=incident)
+
+    @server.tool(annotations=READ_ONLY)
+    async def past_incidents(log: str, incident: int) -> dict:
+        """Whether the problem was seen in other logs, its cause then and what fixed it."""
+        return await on_log(log_checks.past_incidents)(log, incident=incident)
+
+    @server.tool(annotations=READ_ONLY)
+    async def compare_before_after(
+        log: str, incident: int | None = None, at: str | None = None, minutes: int = 60
+    ) -> dict:
+        """Error patterns that are new, vanished or more frequent after the start of an
+        incident, or after a time such as a release (YYYY-MM-DD HH:MM)."""
+        return await on_log(log_checks.compare_before_after)(
+            log, incident=incident, at=at, minutes=minutes
+        )
+
+    @server.tool(annotations=READ_ONLY)
+    async def find_patterns(log: str, text: str) -> dict:
+        """The message patterns of a log that share the most telling words with a text."""
+        return await on_log(log_checks.find_patterns)(log, text=text)
+
+    @server.tool(annotations=READ_ONLY)
+    async def pattern_history(log: str, pattern_id: int) -> dict:
+        """When a message pattern occurs in a log, and its busiest time windows."""
+        return await on_log(log_checks.pattern_history)(log, pattern_id=pattern_id)
+
+    @server.tool(annotations=READ_ONLY)
+    async def show_lines(
+        log: str, pattern_id: int, incident: int | None = None, limit: int = 5
+    ) -> dict:
+        """Masked example lines of a message pattern."""
+        return await on_log(log_checks.show_lines)(
+            log, pattern_id=pattern_id, incident=incident, limit=limit
+        )
+
+    @server.tool(annotations=READ_ONLY)
+    async def lines_before(
+        log: str, incident: int | None = None, at: str | None = None, limit: int = 15
+    ) -> dict:
+        """The masked lines just before an incident, or before a time."""
+        return await on_log(log_checks.lines_before)(log, incident=incident, at=at, limit=limit)
+
+    @server.tool(annotations=READ_ONLY)
+    async def search_lines(
+        log: str, text: str, incident: int | None = None, limit: int = 10
+    ) -> dict:
+        """Masked lines that have every word of the text."""
+        return await on_log(log_checks.search_lines)(log, text=text, incident=incident, limit=limit)
+
+    @server.tool(annotations=READ_ONLY)
+    async def investigate_log(log: str, incident: int = 1) -> dict:
+        """Investigate one incident of a log (1 = the most severe): the agent runs several of
+        the checks above and answers with a summary, the likely cause, the evidence and the
+        next steps. Uses the configured cloud models, else the local one, which can take
+        minutes. Stores nothing."""
+        from log_agent.agent.investigate import Investigator
+
+        agent = agent_factory(s) if agent_factory else Investigator(s, server=server)
         try:
-            result = await agent.explain_file_async(path, max_lines, from_end)
+            return (await agent.investigate_async(log, incident)).as_dict()
         except Exception as exc:  # tool, model or validation failure: a readable error
             raise ToolError(f"{type(exc).__name__}: {exc}") from exc
-        facts = result.context["file"]
-        return {
-            "file": facts["file"],
-            "lines_read": facts["n_events"],
-            "error_lines": facts["n_error_lines"],
-            "summary": result.explanation.summary,
-            "likely_cause": result.explanation.likely_cause,
-            "suggested_fix": result.explanation.suggested_next_step,
-            "source": result.source,
-            "runbooks": result.runbook_ids,
-            "error_templates": [
-                {
-                    "template": e["template"],
-                    "count": e["count"],
-                    "first_line": e["first_line_no"],
-                }
-                for e in facts["events"]
-                if e["is_error"]
-            ],
-            "withheld_lines": len(result.injection_flags),
-            "warnings": result.warnings,
-            "seconds": round(result.latency_ms / 1000, 1),
-        }
 
     return server
 
 
 def main() -> int:
+    load_config_env()
     build_server().run("stdio")
     return 0
 

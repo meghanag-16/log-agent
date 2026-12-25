@@ -7,6 +7,7 @@ same transaction as the parsed rows (see ingestion/pipeline.py).
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from drain3.persistence_handler import PersistenceHandler
 from drain3.template_miner_config import TemplateMinerConfig
 
 WILDCARD = "<*>"
+# Drain3 reports every start at INFO, which a program with logging set up would print.
+logging.getLogger("drain3").setLevel(logging.WARNING)
 # A word, with the punctuation after it or the dots that lead to its value ("operation..0").
 _WORD = re.compile(r"[A-Za-z][A-Za-z'_-]*(?:[.,:;!?)]*|\.{2,}\d+)")
 

@@ -11,6 +11,7 @@ without a key is left out.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,6 +20,9 @@ import httpx
 
 from log_agent.llm.budget import Limits
 from log_agent.llm.catalog import CATALOG, FALLBACK, OPENROUTER_SHARED, parse_models
+
+# One INFO line per request, which a program with logging set up would print.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class ProviderError(RuntimeError):
@@ -33,6 +37,13 @@ class Reply:
     text: str
     tokens: int
     headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Options:
+    schema: dict[str, Any] | None = None  # JSON schema of the answer
+    temperature: float = 0.2
+    think: bool = False  # let a local reasoning model (qwen3) think first
 
 
 @dataclass
@@ -53,20 +64,22 @@ class Provider:
         self.group = self.group or self.name
         self.budget_key = self.budget_key or self.name
 
-    def chat(self, system: str, user: str, json_mode: bool = True) -> Reply:
+    def chat(self, system: str, user: str, options: Options = Options()) -> Reply:  # noqa: B008
+        """One question, answered with a JSON object."""
         if self.kind == "ollama":
-            return self._ollama(system, user, json_mode)
-        return self._openai(system, user, json_mode)
+            return self._ollama(system, user, options)
+        return self._openai(system, user, options)
 
-    def _openai(self, system: str, user: str, json_mode: bool) -> Reply:
+    def _openai(self, system: str, user: str, options: Options) -> Reply:
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "temperature": 0.2,
+            "temperature": options.temperature,
             "max_tokens": 1200,
+            # Not every free model accepts a JSON schema here, so the prompt names the keys
+            # and the caller checks the answer.
+            "response_format": {"type": "json_object"},
         }
-        if json_mode:
-            body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self.api_key}"}
         try:
             r = httpx.post(
@@ -93,16 +106,20 @@ class Provider:
         tokens = int(usage.get("total_tokens") or estimate_tokens(system + user + text))
         return Reply(text, tokens, hdrs)
 
-    def _ollama(self, system: str, user: str, json_mode: bool) -> Reply:
+    def _ollama(self, system: str, user: str, options: Options) -> Reply:
         body: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "stream": False,
-            "think": False,
-            "options": {"temperature": 0.2, "num_ctx": int(os.getenv("LLM_NUM_CTX", "8192"))},
+            "think": options.think,
+            # A schema makes Ollama write only answers of that shape, which a small model
+            # needs. The context window is always set: Ollama cuts a longer prompt silently.
+            "format": options.schema or "json",
+            "options": {
+                "temperature": options.temperature,
+                "num_ctx": int(os.getenv("LLM_NUM_CTX", "8192")),
+            },
         }
-        if json_mode:
-            body["format"] = "json"
         try:
             r = httpx.post(f"{self.base_url.rstrip('/')}/api/chat", json=body, timeout=self.timeout)
         except httpx.HTTPError as exc:

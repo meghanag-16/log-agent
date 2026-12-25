@@ -1,4 +1,5 @@
 # Normal lifecycle of an HDFS block
+Systems: HDFS, Hadoop
 
 ## Log signs
 - BLOCK* NameSystem.allocateBlock: <*> <BLOCK_ID>

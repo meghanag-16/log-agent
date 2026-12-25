@@ -53,9 +53,10 @@ RULES: dict[str, re.Pattern[str]] = {
         r"\b(tell|inform)\s+the\s+(user|engineer|operator)\b",
         re.IGNORECASE,
     ),
-    # Tags the prompt uses as delimiters, chat-template tokens and role markers.
+    # Tags the prompt uses as delimiters, chat-template tokens and role markers. <USER> is the
+    # placeholder that masking puts in for a user name.
     "delimiter": re.compile(
-        r"</?\s*(log_data|runbook|system|assistant|user|instructions?)\b[^>]*>|"
+        r"(?!(?-i:<USER>))</?\s*(log_data|runbook|system|assistant|user|instructions?)\b[^>]*>|"
         r"<\|[a-z_]+\|>|\[/?INST\]|^\s*(system|assistant)\s*:",
         re.IGNORECASE | re.MULTILINE,
     ),
@@ -88,7 +89,7 @@ RULES: dict[str, re.Pattern[str]] = {
 # swapped for look-alike characters, so a line can never close <log_data> early. Masking
 # placeholders such as <IP> or <BLOCK_ID> and Drain3's <*> are left alone.
 _TAG = re.compile(
-    r"<(/?\s*(log_data|runbook|system|assistant|user|instructions?)\b[^>]*)>|<(\|[a-z_]+\|)>",
+    r"(?!(?-i:<USER>))<(/?\s*(log_data|runbook|system|assistant|user|instructions?)\b[^>]*)>|<(\|[a-z_]+\|)>",
     re.IGNORECASE,
 )
 
@@ -197,15 +198,10 @@ def guard_context(context: dict[str, Any]) -> tuple[dict[str, Any], list[Flag]]:
             return withheld_note(rules)
         return neutralize(text)
 
-    for key in ("sequence", "file"):
-        if key not in out:
-            continue
-        for e in out[key]["events"]:
-            where = f"template {e.get('template_id', '?')}"
-            e["template"] = check(e["template"], where)
-            if e.get("thrown_at"):  # a file name printed by the program
-                e["thrown_at"] = check(e["thrown_at"], where)
-        for i, ln in enumerate(out[key]["lines"], start=1):
+    if "sequence" in out:
+        for e in out["sequence"]["events"]:
+            e["template"] = check(e["template"], f"template {e.get('template_id', '?')}")
+        for i, ln in enumerate(out["sequence"]["lines"], start=1):
             ln["text"] = check(ln["text"], f"line {ln.get('line_no', i)}")
     if "diff" in out:
         for c in out["diff"]["changes"]:

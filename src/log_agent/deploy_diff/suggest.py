@@ -1,6 +1,6 @@
 """Suggest candidate deploy times: the minutes where the share of error lines jumps most.
 
-HDFS_v1 has no deploy events, so the diff needs a time from somewhere. For every minute
+The stored logs have no deploy events, so the diff needs a time from somewhere. For every minute
 of the log, SQL window frames over the dbt table minute_totals sum the lines and error
 lines in the window before that minute and in the window after it. The minutes with the
 largest rise in error share (percentage points) are returned, spaced apart so the list
@@ -63,6 +63,7 @@ def load_candidates(
     before_minutes: int = 60,
     after_minutes: int = 60,
     min_error_lines: int = 10,
+    dataset: str = SERVED_DATASET,
 ) -> list[Candidate]:
     """Every minute whose two windows lie fully inside the log, with both windows' totals."""
     if before_minutes < 1 or after_minutes < 1:
@@ -98,7 +99,7 @@ def load_candidates(
         """
     ).format(d=sql.Identifier(dbt_schema), before=before, after_last=after_last)
     try:
-        rows = conn.execute(query, (SERVED_DATASET, min_error_lines)).fetchall()
+        rows = conn.execute(query, (dataset, min_error_lines)).fetchall()
     except psycopg.errors.UndefinedTable as exc:
         raise NotBuilt(f"{dbt_schema}.minute_totals does not exist; run dbt build first") from exc
     return [Candidate(m, int(lb), int(eb), int(la), int(ea)) for m, lb, eb, la, ea in rows]
@@ -111,6 +112,9 @@ def suggest(
     after_minutes: int = 60,
     top: int = 5,
     min_error_lines: int = 10,
+    dataset: str = SERVED_DATASET,
 ) -> list[Candidate]:
-    candidates = load_candidates(conn, dbt_schema, before_minutes, after_minutes, min_error_lines)
+    candidates = load_candidates(
+        conn, dbt_schema, before_minutes, after_minutes, min_error_lines, dataset
+    )
     return pick_spaced(candidates, top, max(before_minutes, after_minutes))

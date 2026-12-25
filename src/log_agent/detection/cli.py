@@ -5,9 +5,11 @@ Commands
   ablation   train both detectors on both splits and print one comparison table
   runs       list stored model runs with their test metrics
   anomalies  list the highest-scoring flagged blocks of a run
+  windows    score the incident rules against the alert labels of BGL, next to a search for
+             error words, and compare window sizes
 
 Run `dbt build` first: training reads the dbt tables session_event_counts and session_splits
-(HDFS_v1 sessions, which are its blocks).
+(HDFS_v1 sessions, which are its blocks), windows the metrics tables of BGL.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from psycopg import sql
 
 from log_agent import db
 from log_agent.config import Settings, load_settings
-from log_agent.detection import store
+from log_agent.detection import evaluation, store
 from log_agent.detection.features import SPLIT_COLUMNS
 from log_agent.detection.models import MODEL_NAMES
 from log_agent.detection.runner import results_table, run_detection
@@ -114,6 +116,11 @@ def cmd_anomalies(args, s: Settings) -> int:
     return 0
 
 
+def cmd_windows(args, s: Settings) -> int:
+    print(evaluation.report(evaluation.run(s, args.seed)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="log-agent-detect", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
@@ -143,6 +150,10 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument("--limit", type=int, default=20)
     an.add_argument("--test-only", action="store_true", help="only blocks from the test part")
     an.set_defaults(func=cmd_anomalies)
+
+    w = sub.add_parser("windows", help="score the incident rules on BGL")
+    w.add_argument("--seed", type=int, default=42)
+    w.set_defaults(func=cmd_windows)
     return p
 
 

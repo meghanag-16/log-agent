@@ -1,4 +1,4 @@
-"""Memory of past problems: seen before, when, and what fixed it.
+"""Memory of past problems: seen before, when, what caused it and what fixed it.
 
 Every error pattern has a fingerprint made of its fixed words (Pattern.fingerprint), so the
 same problem is recognised in another log or on another day. Kept in one JSON file,
@@ -86,6 +86,41 @@ class IncidentMemory:
         write_json(self.path, self.entries)
         return known
 
+    def recall(
+        self, patterns: Iterable[Pattern], source: str | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """What is known about these patterns, by fingerprint, without remembering them:
+        sightings in other logs than source, the noted fix, and the cause a model suggested
+        for another log. The cause it suggested for the same log is left out: it came from the
+        same lines, so a new investigation would take its own guess for a confirmation."""
+        known: dict[str, dict[str, Any]] = {}
+        for p in patterns:
+            entry = self.entries.get(p.fingerprint)
+            if entry is None:
+                continue
+            seen = [s for s in entry["seen"] if not _same_log(s["source"], source)]
+            cause = entry.get("cause")
+            # A cause written before its log was kept cannot be told apart, so it is not used.
+            if cause and ("source" not in cause or _same_log(cause["source"], source)):
+                cause = None
+            if seen or entry["fix"] or cause:
+                known[p.fingerprint] = {
+                    "pattern": entry["pattern"],
+                    "seen_in_other_logs": len(seen),
+                    "last": seen[-1] if seen else None,
+                    "fix": entry["fix"],
+                    "cause": cause,
+                }
+        return known
+
+    def set_cause(self, fingerprint: str, cause: str, model: str, source: str) -> None:
+        """Keep the cause a model suggested for a log, for the same problem in another one."""
+        when = datetime.now().isoformat(sep=" ", timespec="seconds")
+        self.entries[fingerprint]["cause"] = {
+            "text": cause, "model": model, "source": source, "when": when,
+        }  # fmt: skip
+        write_json(self.path, self.entries)
+
     def set_fix(self, fingerprint: str, fix: str) -> dict[str, Any]:
         """Note what fixed a problem; raises KeyError for an unknown fingerprint."""
         entry = self.entries[fingerprint]
@@ -94,11 +129,16 @@ class IncidentMemory:
         return entry
 
 
+def _same_log(a: str, b: str | None) -> bool:
+    """BGL.log and the stored dataset BGL are one log."""
+    return b is not None and a.lower().removesuffix(".log") == b.lower().removesuffix(".log")
+
+
 def _sighting(group: list[Pattern], source: str, now: str) -> dict[str, Any]:
     """Where one log shows a problem: from its first to its last time or, in a log
     without times, line."""
     times = [t.isoformat(sep=" ") for p in group for t in (p.first_ts, p.last_ts) if t]
-    lines = [n for p in group for n in (p.error_lines[0], p.last_line)]
+    lines = [n for p in group for n in (*p.error_lines[:1], p.last_line)]
     return {
         "source": source,
         "first": min(times or lines),

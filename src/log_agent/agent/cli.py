@@ -30,6 +30,7 @@ from log_agent.agent.schemas import ExplanationError
 from log_agent.config import Settings, load_settings
 from log_agent.mcp_server import tools
 from log_agent.mcp_server.server import ollama_embedder
+from log_agent.state import load_config_env
 
 DEFAULT_RUNBOOKS = Path("runbooks")
 DEFAULT_EVAL_CASES = Path("evals/runbook_retrieval.csv")
@@ -249,6 +250,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_config_env()
     args = build_parser().parse_args(argv)
     try:
         return args.func(args, load_settings())

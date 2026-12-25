@@ -7,6 +7,9 @@ Tasks:
 - "triage": short, simple questions. A small local model is good enough, so it goes
   first; cloud models are used only when the local one is not reachable, and never
   with the share of the daily quota kept back for "fix".
+- "plan": which checks the agent runs next. Lite cloud models only (LLM_PLAN_ORDER): a
+  1-3B local model picks tools unreliably and slowly, so without a cloud model the agent
+  uses its fixed order of checks instead.
 
 Each cloud provider brings several models (catalog.py); a provider name in the order
 stands for all its models. A model is skipped when its budget says no (per minute, per
@@ -22,11 +25,21 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from log_agent.llm.budget import Budget
-from log_agent.llm.providers import Provider, ProviderError, estimate_tokens, parse_json
+from log_agent.llm.providers import (
+    Options,
+    Provider,
+    ProviderError,
+    estimate_tokens,
+    parse_json,
+)
 
 
 class NoModelAvailable(RuntimeError):
-    pass
+    """rejected: at least one model did reply, but not with a usable answer."""
+
+    def __init__(self, message: str, rejected: bool = False) -> None:
+        super().__init__(message)
+        self.rejected = rejected
 
 
 @dataclass
@@ -36,6 +49,10 @@ class Routed:
     model: str
     tokens: int
     tried: list[str] = field(default_factory=list)  # "provider: why skipped or failed"
+
+    @property
+    def name(self) -> str:
+        return f"{self.provider}:{self.model}"
 
 
 def _expand(name: str, task: str, providers: dict[str, Provider]) -> list[str]:
@@ -53,6 +70,8 @@ def _order(task: str, providers: dict[str, Provider]) -> list[str]:
     cloud_default = "groq,gemini,openrouter"
     if task == "fix":
         names = os.getenv("LLM_FIX_ORDER", f"{cloud_default},ollama").split(",")
+    elif task == "plan":
+        names = os.getenv("LLM_PLAN_ORDER", cloud_default).split(",")
     else:
         names = os.getenv("LLM_TRIAGE_ORDER", f"ollama,{cloud_default}").split(",")
     out: list[str] = []
@@ -68,6 +87,10 @@ class Router:
         self.providers = providers
         self.budget = budget or Budget()
 
+    @property
+    def has_cloud(self) -> bool:
+        return any(p.cloud for p in self.providers.values())
+
     def run(
         self,
         task: str,
@@ -75,6 +98,7 @@ class Router:
         user: str,
         validate: Callable[[dict[str, Any]], dict[str, Any]],
         only: str | None = None,
+        options: Options = Options(),  # noqa: B008
     ) -> Routed:
         """Ask the first provider that fits; validate() checks (and may fix up) the JSON
         answer and raises ValueError when it is unusable, which moves on to the next."""
@@ -86,6 +110,7 @@ class Router:
             raise NoModelAvailable("no model is configured (set a cloud API key or run Ollama)")
         est = estimate_tokens(system + user) + 1200
         tried: list[str] = []
+        rejected = False
         for name in names:
             p = self.providers.get(name)
             if p is None:
@@ -100,7 +125,7 @@ class Router:
                     tried.append(f"{name}: skipped, {why}")
                     continue
             try:
-                reply = p.chat(system, user)
+                reply = p.chat(system, user, options)
             except ProviderError as exc:
                 if p.cloud and exc.rate_limited:
                     self.budget.cooldown(p.budget_key, p.limits, exc.retry_after or 60.0)
@@ -113,6 +138,7 @@ class Router:
                 data = validate(parse_json(reply.text))
             except (ValueError, TypeError) as exc:
                 tried.append(f"{name}: answer rejected ({exc})")
+                rejected = True
                 continue
             return Routed(data, p.group, p.model, reply.tokens, tried)
-        raise NoModelAvailable("; ".join(tried))
+        raise NoModelAvailable("; ".join(tried), rejected)
