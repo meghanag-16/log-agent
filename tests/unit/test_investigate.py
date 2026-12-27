@@ -5,14 +5,15 @@ import json
 
 import pytest
 
-from log_agent.agent.graph import ToolCallError
-from log_agent.agent.investigate import MAX_CHECKS, Investigator
-from log_agent.agent.model import ModelUnavailable
-from log_agent.config import load_settings
-from log_agent.llm.router import NoModelAvailable, Routed
-from log_agent.mcp_server import log_checks
-from log_agent.memory import IncidentMemory
-from log_agent.sources import FileSource, SourceCache
+from emberwatch.agent.graph import ToolCallError
+from emberwatch.agent.investigate import MAX_CHECKS, Investigator
+from emberwatch.agent.model import ModelUnavailable
+from emberwatch.config import load_settings
+from emberwatch.llm.router import NoModelAvailable, Routed
+from emberwatch.mcp_server import log_checks
+from emberwatch.memory import IncidentMemory
+from emberwatch.report import incident_report
+from emberwatch.sources import FileSource, SourceCache
 
 REPORT = {
     "summary": "A job could not start because its program file was missing.",
@@ -38,7 +39,7 @@ LOG += [_line(122 + i, "FATAL", "Error loading /bgl/x: missing program image") f
 @pytest.fixture(autouse=True)
 def _alone(tmp_path, monkeypatch):
     """No model, no database, and a memory of its own."""
-    monkeypatch.setenv("LOG_AGENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("EMBERWATCH_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("OLLAMA_DISABLED", "1")
     monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:9")
     monkeypatch.setenv("DATABASE_URL", "postgresql://x@127.0.0.1:9/x?connect_timeout=1")
@@ -167,7 +168,7 @@ def test_rules_answer_when_the_model_does_not_and_no_cause_is_remembered(tmp_pat
     assert (
         "12 FATAL lines" in down.report.summary and "missing program image" in down.report.summary
     )
-    assert down.report.likely_cause.startswith("Not inferred") and down.report.confidence == "low"
+    assert down.report.likely_cause.startswith("Unconfirmed") and down.report.confidence == "low"
     assert "(runbook bgl-application-io)" in down.report.next_steps[0]
     wrong = _agent(tmp_path, [REPORT | {"confidence": "certain"}]).investigate("BGL.log")
     assert wrong.source == "fallback" and wrong.attempts == 2
@@ -234,7 +235,7 @@ def test_lines_of_a_pattern_show_what_differs_between_them(tmp_path, monkeypatch
     source = _agent(tmp_path, log=log)._logs.get("BGL.log")
     [pattern] = [t for t, p in source.patterns.items() if p.is_error]
     for sample in (5000, 10):  # all lines, then a sample of them
-        monkeypatch.setattr("log_agent.sources.SAMPLE", sample)
+        monkeypatch.setattr("emberwatch.sources.SAMPLE", sample)
         off, on = log_checks.show_lines(source, pattern, incident=1)["lines"]
         assert off["text"].endswith("0") and on["text"].endswith("1")
         assert off["share"] > on["share"] and off["share"] + on["share"] == pytest.approx(1)
@@ -255,3 +256,39 @@ def test_models_that_failed_before_the_answer_are_named(tmp_path):
     agent._generate = lambda *_: Routed(REPORT, "gemini", "m", 0, ["groq:x: 401 invalid key"])
     r = agent.investigate("BGL.log")
     assert r.source == "model" and "groq:x: 401 invalid key" in r.warnings[-1]
+
+
+def test_affected_machines_are_counted_and_never_given_to_a_model(tmp_path):
+    log = [*LOG, _line(134, "FATAL", "Error loading /bgl/x: missing program image")]
+    log[-1] = log[-1].replace("R02-M1", "R63-M0")
+    prompts = []
+    agent = _agent(tmp_path, prompts=prompts, log=log)
+    result = agent.investigate("BGL.log", 1)
+    source = agent._logs.get("BGL.log")
+    affected = source.affected(source.incident(1))
+    assert affected.machines == [("R02-M1", 12), ("R63-M0", 1)] and affected.n_machines == 2
+    everything = "\n".join(map(str, prompts)) + incident_report(source, result)
+    assert "R02-M1" not in everything and "R63-M0" not in everything
+
+
+def test_the_exception_behind_a_vague_message_is_evidence(tmp_path):
+    trace = [
+        "2026-12-26 04:48:00 ERROR request /pay failed", "Traceback (most recent call last):",
+        '  File "/home/priya/shop.py", line 80, in pay', "    body['currency']",
+        "KeyError: 'currency'",
+    ]  # fmt: skip
+    prompts = []
+    _agent(tmp_path, prompts=prompts, log=trace).investigate("BGL.log", 1)
+    assert "exception=KeyError: 'currency'" in prompts[0] and "thrown_at=shop.py:80" in prompts[0]
+    assert "priya" not in prompts[0]
+
+
+def test_a_time_with_a_zone_and_a_log_without_a_year(tmp_path):
+    log = [f"Jun  3 15:{m:02d}:00 host app[1]: request {m} done" for m in range(30)]
+    log += ["Jun  3 15:30:00 host app[1]: disk failed"] * 3
+    path = tmp_path / "sys.log"
+    path.write_text("\n".join(log))
+    source = FileSource(path)
+    for at in ("2026-06-03 15:30", "2026-06-03T17:30:00+02:00"):
+        out = log_checks.compare_before_after(source, at=at)
+        assert out["compared_at"].startswith("2000-06-03 15:30") and out["changes"]

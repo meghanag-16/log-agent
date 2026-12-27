@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from log_agent.logs import errors
-from log_agent.logs.errors import is_error
+from emberwatch.logs import errors
+from emberwatch.logs.errors import is_error
 
 DBT_PROJECT = Path(__file__).parents[2] / "dbt" / "dbt_project.yml"
 
@@ -54,3 +54,15 @@ def test_dbt_uses_the_same_rule():
     assert var["harmless_pattern"] == errors.HARMLESS_PATTERN
     assert tuple(var["error_levels"]) == errors.ERROR_LEVELS
     assert tuple(var["info_levels"]) == errors.INFO_LEVELS
+
+
+def test_errors_in_other_languages_and_words_of_your_own(monkeypatch):
+    for text in ("conexión rechazada: fallo de red", "Verbindung fehlgeschlagen",
+                 "échec de la connexion", "falha ao gravar", "accesso negato"):  # fmt: skip
+        assert is_error(None, text) and is_error("WARN", text) and not is_error("INFO", text)
+    for text in ("copia terminada sin errores", "0 Fehler", "aucune erreur", "nessun errore",
+                 "Terrorismo", "fallback chosen"):  # fmt: skip
+        assert not is_error(None, text)
+    assert not is_error(None, "order 7: storno")
+    monkeypatch.setenv("ERROR_WORDS", "storno, defekt")
+    assert is_error(None, "order 7: storno") and not is_error(None, "stornos: none")

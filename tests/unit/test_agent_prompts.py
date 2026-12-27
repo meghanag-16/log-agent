@@ -1,5 +1,5 @@
-from log_agent.agent import prompts
-from log_agent.agent.schemas import Explanation
+from emberwatch.agent import prompts
+from emberwatch.agent.schemas import Explanation
 
 ANOMALY = {"model": "random_forest", "score": 0.97, "threshold": 0.5, "run_id": "r"}
 SEQUENCE = {

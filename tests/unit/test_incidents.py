@@ -3,10 +3,12 @@
 from collections import Counter
 from datetime import datetime, timedelta
 
-from log_agent.detection.evaluation import evaluate_size
-from log_agent.detection.incidents import find_incidents
-from log_agent.pipeline.analysis import Pattern
-from log_agent.pipeline.windows import Window
+import pytest
+
+from emberwatch.detection.evaluation import evaluate_size
+from emberwatch.detection.incidents import find_incidents
+from emberwatch.pipeline.analysis import Pattern
+from emberwatch.pipeline.windows import Window
 
 START = datetime(2005, 6, 3, 15, 0)
 NORMAL, DISK, LINK = 1, 2, 3  # pattern ids
@@ -96,3 +98,13 @@ def test_scores_against_labels_per_window_and_per_minute():
     assert r.rules["error word"].precision == 0.5  # "0 errors found" has the word
     # Flagging 5 minutes for one minute with an alert costs precision per minute.
     assert (r.per_minute_test.precision, r.per_minute_test.recall) == (0.2, 1)
+
+
+def test_the_gap_between_two_incidents_can_be_set(monkeypatch):
+    windows = [_window(0, disk=1), _window(5, link=1)]
+    assert len(find_incidents(windows)) == 1
+    monkeypatch.setenv("INCIDENT_GAP_MINUTES", "4")
+    assert len(find_incidents(windows)) == 2
+    monkeypatch.setenv("INCIDENT_GAP_MINUTES", "0")
+    with pytest.raises(ValueError, match="INCIDENT_GAP_MINUTES"):
+        find_incidents(windows)

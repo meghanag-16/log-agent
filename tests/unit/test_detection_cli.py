@@ -1,8 +1,8 @@
 import pytest
 
-from log_agent.detection.cli import build_parser
-from log_agent.detection.metrics import Metrics
-from log_agent.detection.runner import RunResult, results_table
+from emberwatch.detection.cli import build_parser
+from emberwatch.detection.metrics import Metrics
+from emberwatch.detection.runner import RunResult, results_table
 
 
 def test_unknown_model_is_rejected():

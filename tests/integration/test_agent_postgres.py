@@ -12,18 +12,18 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from log_agent import db
-from log_agent.agent import runbooks, service
-from log_agent.agent import store as agent_store
-from log_agent.agent.graph import LogAgent, ToolCallError
-from log_agent.deploy_diff import store as diff_store
-from log_agent.deploy_diff.windows import DiffResult, TemplateChange, WindowSpec
-from log_agent.detection import store as detection_store
-from log_agent.detection.metrics import Metrics
-from log_agent.ingestion.batch import ingest
-from log_agent.llm.router import Routed
-from log_agent.mcp_server import tools
-from log_agent.mcp_server.server import build_server
+from emberwatch import db
+from emberwatch.agent import runbooks, service
+from emberwatch.agent import store as agent_store
+from emberwatch.agent.graph import EmberwatchAgent, ToolCallError
+from emberwatch.deploy_diff import store as diff_store
+from emberwatch.deploy_diff.windows import DiffResult, TemplateChange, WindowSpec
+from emberwatch.detection import store as detection_store
+from emberwatch.detection.metrics import Metrics
+from emberwatch.ingestion.batch import ingest
+from emberwatch.llm.router import Routed
+from emberwatch.mcp_server import tools
+from emberwatch.mcp_server.server import build_server
 
 pytestmark = pytest.mark.integration
 
@@ -96,7 +96,7 @@ def test_search_ranks_the_matching_runbook_first(agent_schema, runbooks_dir, fak
     conn, schema = agent_schema
     runbooks.index_runbooks(conn, schema, runbooks.load_runbooks(runbooks_dir), fake_embed, "fake")
     # The bag-of-words stand-in only ranks well on distinctive words; ranking quality of
-    # the real embedding model is measured by `log-agent-explain eval`.
+    # the real embedding model is measured by `emberwatch explain eval`.
     q = "PendingReplicationMonitor timed out"
     hits = runbooks.search(conn, schema, q, fake_embed, "fake", mode="vector")
     assert hits[0].runbook_id == "replication-timeout"
@@ -149,7 +149,7 @@ def test_block_and_template_tools_return_masked_text(loaded, settings):
         assert tpl["example_lines"] and "n_lines" not in tpl
         with pytest.raises(tools.NotFound):
             tools.get_block_sequence(ro, s.raw_schema, s.dbt_schema, "blk_0")
-        with pytest.raises(tools.NotFound, match="log-agent-detect train"):
+        with pytest.raises(tools.NotFound, match="emberwatch detect train"):
             tools.get_anomaly(ro, s.detection_schema, FAILING)
 
 
@@ -170,7 +170,7 @@ def test_whole_agent_run_through_the_mcp_server(loaded, runbooks_dir, fake_embed
         conn, s.agent_schema, runbooks.load_runbooks(runbooks_dir), fake_embed, s.embed_model
     )
     prompts = []
-    agent = LogAgent(
+    agent = EmberwatchAgent(
         s,
         generate=lambda p, *_: prompts.append(p) or Routed(ANSWER, "fake", "model", 0),
         server=build_server(s, embed=fake_embed),
@@ -221,7 +221,7 @@ def test_diff_summary_comes_from_the_agent(loaded, runbooks_dir, fake_embed):
     runbooks.index_runbooks(
         conn, s.agent_schema, runbooks.load_runbooks(runbooks_dir), fake_embed, s.embed_model
     )
-    agent = LogAgent(
+    agent = EmberwatchAgent(
         s,
         generate=lambda *_: Routed(
             ANSWER | {"summary": "Replication timed out after the deploy."}, "fake", "model", 0

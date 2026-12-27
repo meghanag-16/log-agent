@@ -2,10 +2,10 @@
 
 import pytest
 
-from log_agent.agent.investigate import Investigator
-from log_agent.checks import check_ollama
-from log_agent.llm.embeddings import embed
-from log_agent.sources import FileSource, SourceCache
+from emberwatch.agent.investigate import Investigator
+from emberwatch.checks import check_ollama
+from emberwatch.llm.embeddings import embed
+from emberwatch.sources import FileSource, SourceCache
 
 pytestmark = [pytest.mark.integration, pytest.mark.ollama]
 
@@ -24,7 +24,7 @@ def test_embedding_has_fixed_dimension(settings):
 def test_local_model_writes_a_report_that_passes_the_checks(
     settings, fixtures_dir, tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("LOG_AGENT_HOME", str(tmp_path))
+    monkeypatch.setenv("EMBERWATCH_HOME", str(tmp_path))
     for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     logs = SourceCache(settings, lambda path: path)

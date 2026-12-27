@@ -1,4 +1,4 @@
-"""The log-agent command: analyse a file, watch a program or a file, remember problems."""
+"""The emberwatch command: analyse a file, watch a program or a file, remember problems."""
 
 import json
 import queue
@@ -10,16 +10,16 @@ import time
 
 import pytest
 
-from log_agent import cli
-from log_agent.memory import IncidentMemory
-from log_agent.pipeline.analysis import analyse
+from emberwatch import cli, live
+from emberwatch.memory import IncidentMemory
+from emberwatch.pipeline.analysis import Analyzer, analyse
 
 ERROR = "2026-12-19 10:00:0{} ERROR connection refused to 10.0.0.{}"
 
 
 @pytest.fixture(autouse=True)
 def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOG_AGENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("EMBERWATCH_HOME", str(tmp_path / "home"))
 
 
 def _log(path, day=19, n=2):
@@ -81,26 +81,11 @@ def test_watch_needs_one_source(capsys):
     assert cli.main(["watch", "--", "no-such-program-xyz"]) == 2
 
 
-def test_error_is_reported_once_while_the_stream_goes_on():
-    q, seen = queue.Queue(), []
-    t = threading.Thread(
-        target=cli.watch, args=(q, 1, seen.append), kwargs={"quiet": 0.1}, daemon=True
-    )
-    t.start()
-    for i in range(3):
-        q.put(ERROR.format(i, i))
-        time.sleep(0.3)
-    assert len(seen) == 1  # reported before the stream ended, and not again
-    q.put(None)
-    t.join(5)
-    assert not t.is_alive() and len(seen) == 1
-
-
 def test_follow_reads_new_lines_whole_and_survives_rotation(tmp_path):
     path = tmp_path / "live.log"
     path.write_text("old line that must not be read\n")
     q, stop = queue.Queue(), threading.Event()
-    t = threading.Thread(target=cli._follow, args=(path, q, stop), daemon=True)
+    t = threading.Thread(target=live.follow, args=(path, q, stop), daemon=True)
     t.start()
     time.sleep(0.4)
     with path.open("a") as fh:
@@ -200,9 +185,9 @@ def test_two_patterns_with_the_same_words_are_one_problem(tmp_path):
 
 API_WITHOUT_DATABASE = """
 import os, threading, time, urllib.error, urllib.request
-from log_agent.api.main import main
+from emberwatch.api.main import main
 threading.Thread(target=main, daemon=True).start()
-url = f"http://127.0.0.1:{os.environ['API_PORT']}/ingest/status"
+url = f"http://127.0.0.1:{os.environ['API_PORT']}/logs/BGL"
 for _ in range(100):
     try:
         urllib.request.urlopen(url, timeout=30)
@@ -228,25 +213,39 @@ def test_watch_reports_a_failed_request_to_the_own_api(capfd, monkeypatch):
     assert cli.main(["watch", "--quiet", "0.3", "--", sys.executable, "-c", code]) == 0
     out, err = capfd.readouterr()
     assert "the API answered 503" in out
-    assert '"GET /ingest/status HTTP/1.1" 503' in err and "ERROR" in err
+    assert '"GET /logs/BGL HTTP/1.1" 503' in err and "ERROR" in err
     assert "1 error lines in 1 patterns" in err
 
 
-def test_a_burst_is_counted_in_full_before_it_is_reported():
-    q, counts = queue.Queue(), []
+def test_a_burst_is_read_in_full_before_it_is_reported():
+    """A report comes at the pause after the burst, with all of it, and the stream goes on."""
+    q, analyzer, counts = queue.Queue(), Analyzer(), []
     for i in range(8):
         q.put(ERROR.format(i, i))
-    t = threading.Thread(
-        target=cli.watch,
-        args=(q, 1, lambda p: counts.append(p.n_errors)),
-        kwargs={"quiet": 0.1},
-        daemon=True,
-    )
+    args = (q, 1, analyzer, lambda: counts.append(analyzer.result().n_errors), 0.1)
+    t = threading.Thread(target=live.run, args=args, daemon=True)
     t.start()
     time.sleep(0.6)
+    assert counts == [8]
+    q.put(ERROR.format(9, 9))
     q.put(None)
     t.join(5)
-    assert counts == [8]
+    assert not t.is_alive() and counts[-1] == 9
+
+
+def test_a_stream_that_never_pauses_is_reported_too():
+    q, seen, end = queue.Queue(), [], time.monotonic() + 1.5
+    analyzer = Analyzer()
+
+    def write():
+        while time.monotonic() < end:
+            q.put(ERROR.format(1, 1))
+            time.sleep(0.01)
+        q.put(None)
+
+    threading.Thread(target=write, daemon=True).start()
+    live.run(q, 1, analyzer, lambda: seen.append(time.monotonic()), quiet=0.1)
+    assert sum(t < end for t in seen) >= 2
 
 
 def test_incidents_questions_and_comparisons_from_the_command_line(tmp_path, capsys, monkeypatch):
@@ -273,7 +272,7 @@ def test_incidents_questions_and_comparisons_from_the_command_line(tmp_path, cap
     assert incident["start"] == "2005-06-03 15:40:00"
     text = run("investigate", path)
     assert "rules, because no model" in text and "*E1 get_incident" in text
-    problem = re.search(r"log-agent fixed (\w+)", text)[1]
+    problem = re.search(r"emberwatch fixed (\w+)", text)[1]
     run("fixed", problem, "replaced the node card")
     assert "fixed before by: replaced the node card" in run("investigate", path)
     assert json.loads(run("ask", path, "any machine check?", "--json"))["source"] == "fallback"
@@ -292,4 +291,109 @@ def test_incidents_questions_and_comparisons_from_the_command_line(tmp_path, cap
         ["analyze", "BGL"],  # a stored log without a database
     ):
         assert cli.main([str(a) for a in bad]) == 1
-        assert capsys.readouterr().err.startswith("log-agent: ")
+        assert capsys.readouterr().err.startswith("emberwatch: ")
+
+
+def test_two_programs_share_one_memory(tmp_path):
+    path = tmp_path / "incidents.json"
+    one, two = IncidentMemory(path), IncidentMemory(path)
+    disk, link = analyse(["disk failed"]).errors, analyse(["link failed"]).errors
+    one.record(disk, "a.log")
+    two.record(link, "b.log")
+    one.set_fix(disk[0].fingerprint, "new disk")
+    two.set_cause(link[0].fingerprint, "a cable", "m", "b.log")
+    entries = IncidentMemory(path).entries
+    assert entries[disk[0].fingerprint]["fix"] == "new disk"
+    assert entries[link[0].fingerprint]["cause"]["text"] == "a cable"
+
+
+def test_a_memory_of_another_shape_is_damaged_too(tmp_path, capsys):
+    path = tmp_path / "incidents.json"
+    path.write_text('{"abc": {"pattern": "x"}}')
+    assert IncidentMemory(path).entries == {}
+    assert "is damaged" in capsys.readouterr().err
+
+
+def test_a_memory_that_cannot_be_written_does_not_cost_the_result(tmp_path, monkeypatch, capsys):
+    def full(*args):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr("emberwatch.memory.write_json", full)
+    assert cli.main(["analyze", _log(tmp_path / "a.log")]) == 0
+    got = capsys.readouterr()
+    assert "connection refused" in got.out and "no space left" in got.err
+
+
+def test_a_baseline_on_the_command_line(tmp_path, capsys):
+    usual = _log(tmp_path / "usual.log", day=18)
+    log = _log(tmp_path / "a.log")
+    cli.main(["analyze", log])
+    assert "1 incident(s)" in capsys.readouterr().out
+    assert cli.main(["analyze", log, "--baseline", usual]) == 0
+    assert "No incidents" in capsys.readouterr().out
+    assert cli.main(["analyze", log, "--baseline", "none.log"]) == 1
+    assert "none.log is not a file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_a_followed_file_gives_its_earlier_lines_and_then_the_new_ones(tmp_path, encoding):
+    path = tmp_path / "live.log"
+    old = [f"line é {i}" for i in range(100)]
+    path.write_text("\n".join(old) + "\n", encoding=encoding, newline="\n")
+    start = live.size_now(path)
+    more = "new ü\n".encode(encoding)
+    with path.open("ab") as fh:
+        fh.write(more[2:] if encoding == "utf-16" else more)
+    assert live.earlier_lines(path, start) == old
+    last = live.earlier_lines(path, start, 200)
+    assert last and last == old[-len(last) :]  # a line that is cut is left out
+    q, stop = queue.Queue(), threading.Event()
+    t = threading.Thread(target=live.follow, args=(path, q, stop, start), daemon=True)
+    t.start()
+    assert q.get(timeout=3) == "new ü"
+    stop.set()
+    t.join(3)
+
+
+def test_a_file_that_appears_later_is_read_in_its_encoding(tmp_path):
+    """PowerShell creates an empty file first and then writes UTF-16 to it."""
+    path = tmp_path / "later.log"
+    q, stop = queue.Queue(), threading.Event()
+    threading.Thread(target=live.follow, args=(path, q, stop, 0), daemon=True).start()
+    time.sleep(0.3)
+    path.write_bytes(b"")
+    time.sleep(0.6)
+    path.write_text("Fehler é\n", encoding="utf-16", newline="\n")
+    assert q.get(timeout=3) == "Fehler é"
+    stop.set()
+
+
+def test_a_stream_that_breaks_is_told_after_its_lines(tmp_path, monkeypatch, capsys):
+    def broken(path, q, stop, start):
+        with live.stream_into(q):
+            q.put(ERROR.format(1, 1))
+            raise OSError("the network drive is gone")
+
+    monkeypatch.setattr(live, "follow", broken)
+    assert cli.main(["watch", "--file", str(tmp_path / "a.log"), "--quiet", "0.1"]) == 1
+    err = capsys.readouterr().err
+    assert err.index("connection refused") < err.index("the network drive is gone")
+    with pytest.raises(ValueError, match="compressed"):
+        live.size_now(tmp_path / "a.log.gz")
+
+
+def test_a_live_log_goes_on_after_its_limit_and_knows_what_it_saw():
+    log = live.LiveLog("x", max_lines=10)
+    log.feed(["disk failed"] * 10)
+    log.flush()
+    before = log.view()
+    assert len(before.incidents) == 1
+    log.feed(["disk failed", "link broken error"])
+    log.flush()
+    view = log.view()
+    assert (view.analysis.n_lines, log.n_dropped) == (2, 10)
+    [i] = view.incidents
+    assert [view.patterns[t].template for t in i.new] == ["link broken error"]
+    assert [ln["text"] for ln in view.lines()] == ["disk failed", "link broken error"]
+    assert len(before.lines()) == 10  # an investigation that runs still reads its own lines
+    log.close()

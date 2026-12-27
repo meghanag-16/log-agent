@@ -9,9 +9,9 @@ import pytest
 from dbt.cli.main import dbtRunner
 from psycopg import sql
 
-from log_agent.detection.runner import run_detection
-from log_agent.ingestion.batch import ingest
-from log_agent.ingestion.labels import load_labels
+from emberwatch.detection.runner import run_detection
+from emberwatch.ingestion.batch import ingest
+from emberwatch.ingestion.labels import load_labels
 
 pytestmark = pytest.mark.e2e
 

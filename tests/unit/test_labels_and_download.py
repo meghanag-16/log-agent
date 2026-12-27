@@ -3,8 +3,8 @@ import zipfile
 
 import pytest
 
-from log_agent.ingestion import accuracy, cli, datasets, download
-from log_agent.ingestion.download import extract
+from emberwatch.ingestion import accuracy, cli, datasets, download
+from emberwatch.ingestion.download import extract
 
 
 def _make_zip(path, members):

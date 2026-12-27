@@ -6,10 +6,11 @@ import threading
 import pytest
 from psycopg import sql
 
-from log_agent import db
-from log_agent.ingestion import cli
-from log_agent.ingestion.batch import ingest
-from log_agent.ingestion.labels import load_labels
+from emberwatch import db
+from emberwatch.ingestion import cli
+from emberwatch.ingestion.batch import ingest
+from emberwatch.ingestion.hosts import fill_hosts
+from emberwatch.ingestion.labels import load_labels
 
 pytestmark = pytest.mark.integration
 
@@ -221,7 +222,7 @@ def test_commands_load_and_reset_a_dataset(ingest_schema, fixtures_dir, monkeypa
     assert cli.main(load) == 0 and stored() == N_LINES
     assert "25 lines read, 25 new rows" in capsys.readouterr().out
     assert cli.main(["reset", "HDFS_v1"]) == 2
-    assert cli.main(["reset", "hdfs_v1", "--yes"]) == 1
+    assert cli.main(["reset", "HDFS", "--yes"]) == 1
     assert db.try_ingest_lock(conn)
     assert cli.main(["reset", "HDFS_v1", "--yes"]) == 1 and cli.main(load) == 1
     conn.execute("SELECT pg_advisory_unlock_all()")
@@ -239,4 +240,18 @@ def test_nothing_to_load_is_an_error(ingest_schema, tmp_path, monkeypatch, capsy
     assert cli.main(["batch", "shop", "--path", str(tmp_path)]) == 2
     assert cli.main(["batch", "shop", "--path", str(tmp_path / "none")]) == 2
     out = capsys.readouterr().out
-    assert "no .log files" in out and "not found" in out
+    assert "no log files" in out and "not found" in out
+
+
+def test_machines_are_added_to_lines_stored_without_them(ingest_schema, fixtures_dir):
+    conn, schema = ingest_schema
+    folder = fixtures_dir / "loghub"
+    ingest(conn, schema, "BGL", folder / "BGL.log", log=_quiet)
+    query = "SELECT line_no, host FROM {s}.raw_logs ORDER BY line_no"
+    loaded = _q(conn, schema, query)
+    assert all(host for _, host in loaded)
+    conn.execute(sql.SQL("UPDATE {}.raw_logs SET host = NULL").format(sql.Identifier(schema)))
+    assert fill_hosts(conn, schema, "BGL", folder / "none", _quiet) == 0
+    assert fill_hosts(conn, schema, "BGL", folder, _quiet) == len(loaded)
+    assert _q(conn, schema, query) == loaded
+    assert fill_hosts(conn, schema, "BGL", folder, _quiet) == 0

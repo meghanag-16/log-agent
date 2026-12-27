@@ -1,0 +1,21 @@
+{
+  "HDFS_v1": {
+    "lines": 11175629,
+    "about": "575,061 labelled blocks; the newest 20% (115,013 blocks, 1,680 of them anomalous) are the test part",
+    "methods": [
+      {"method": "Isolation Forest", "labels": "only their share", "precision": 0.308, "recall": 0.710, "f1": 0.430},
+      {"method": "Random forest", "labels": "yes", "precision": 1.000, "recall": 0.996, "f1": 0.998, "main": true}
+    ]
+  },
+  "BGL": {
+    "lines": 4747963,
+    "about": "27,670 one-minute windows; the newest 20% (5,534 windows, 385 of them with an operator alert) are the test part",
+    "methods": [
+      {"method": "Any line with an error word", "labels": "none", "precision": 0.103, "recall": 1.000, "f1": 0.186},
+      {"method": "Isolation Forest", "labels": "only their share", "precision": 0.469, "recall": 0.239, "f1": 0.317},
+      {"method": "Random forest", "labels": "yes", "precision": 0.988, "recall": 0.431, "f1": 0.600},
+      {"method": "Any error line", "labels": "none", "precision": 0.546, "recall": 1.000, "f1": 0.706},
+      {"method": "Incident rules", "labels": "none", "precision": 0.644, "recall": 0.982, "f1": 0.778, "main": true}
+    ]
+  }
+}

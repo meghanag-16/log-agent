@@ -1,11 +1,11 @@
 """Stored params that lag a template Drain3 generalised later are rewritten from the
-final template, by the refresh after a load and by `log-agent-ingest refresh-params`."""
+final template, by the refresh after a load and by `emberwatch data refresh-params`."""
 
 import pytest
 from psycopg import sql
 
-from log_agent.ingestion.batch import ingest
-from log_agent.ingestion.params_refresh import changed_templates, refresh_params
+from emberwatch.ingestion.batch import ingest
+from emberwatch.ingestion.params_refresh import changed_templates, refresh_params
 
 pytestmark = pytest.mark.integration
 

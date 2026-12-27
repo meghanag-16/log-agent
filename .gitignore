@@ -15,9 +15,9 @@ build/
 data/raw/*
 !data/raw/.gitkeep
 data/processed/
-# Loghub 2k samples downloaded by `log-agent-ingest accuracy`
+# Loghub 2k samples downloaded by `emberwatch data accuracy`
 data/loghub_2k/
-# Trained detection models (rebuilt with log-agent-detect train)
+# Trained detection models (rebuilt with emberwatch detect train)
 data/models/
 
 # dbt
@@ -36,3 +36,6 @@ dbt/.user.yml
 
 # Private planning notes, kept out of the public repository
 AIOps log agent.txt
+
+# DeepEval keeps its last run here
+.deepeval/

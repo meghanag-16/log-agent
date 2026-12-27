@@ -3,8 +3,8 @@ from datetime import datetime
 
 import pytest
 
-from log_agent.deploy_diff.cli import build_parser, format_change, parse_time
-from log_agent.deploy_diff.windows import TemplateChange
+from emberwatch.deploy_diff.cli import build_parser, format_change, parse_time
+from emberwatch.deploy_diff.windows import TemplateChange
 
 
 def test_run_needs_a_time_or_a_suggestion():

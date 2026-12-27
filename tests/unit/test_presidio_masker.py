@@ -1,6 +1,6 @@
 import pytest
 
-from log_agent.masking.presidio_masker import mask_for_model, mask_for_model_with_count
+from emberwatch.masking.presidio_masker import mask_for_model, mask_for_model_with_count
 
 
 @pytest.mark.parametrize(
@@ -57,7 +57,7 @@ def test_log_words_are_not_taken_for_names(text):
 
 
 def test_person_filter_rules():
-    from log_agent.masking.presidio_masker import is_false_person
+    from emberwatch.masking.presidio_masker import is_false_person
 
     assert is_false_person("PERSON", "BlockInfo")
     assert is_false_person("PERSON", "java.nio.channels")
@@ -69,6 +69,11 @@ def test_person_filter_rules():
     assert not is_false_person("PERSON", "Bob", "owner: ")
     assert is_false_person("PERSON", "Alice", "Login failed for ")
     assert is_false_person("PERSON", "BlockInfo", "user ")
+    # what broke must stay readable; a real name keeps its capitals or follows such a word
+    assert is_false_person("PERSON", "Lustre mount FAILED")
+    assert is_false_person("PERSON", "node card", "fault detected on ")
+    assert not is_false_person("PERSON", "Ludwig van Beethoven")
+    assert not is_false_person("PERSON", "jane doe", "requested by ")
 
 
 @pytest.mark.parametrize(

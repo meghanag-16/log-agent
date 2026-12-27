@@ -1,11 +1,11 @@
-"""The query behind `log-agent-guard names` counts the slot values the name rule masks."""
+"""The query behind `emberwatch guard names` counts the slot values the name rule masks."""
 
 import pytest
 from psycopg import sql
 
-from log_agent.guardrails.cli import _NAMES_SQL
-from log_agent.ingestion.batch import ingest
-from log_agent.masking.name_slots import KNOWN_LOG_WORDS, NAME_SHAPE_SQL
+from emberwatch.guardrails.cli import _NAMES_SQL
+from emberwatch.ingestion.batch import ingest
+from emberwatch.masking.name_slots import KNOWN_LOG_WORDS, NAME_SHAPE_SQL
 
 pytestmark = pytest.mark.integration
 

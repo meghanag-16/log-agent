@@ -6,6 +6,7 @@ with counted as (
     select
         dataset,
         template_id,
+        min(component) as component,
         sum(n_lines) filter (where error_by_level) as n_by_level,
         sum(n_lines) filter (where error_by_text) as n_by_text,
         sum(n_lines) filter (where error_by_level or error_by_text) as n_error_lines
@@ -15,6 +16,7 @@ with counted as (
 
 select
     t.*,
+    c.component,
     coalesce(c.n_error_lines, 0)::bigint as n_error_lines,
     coalesce(2 * c.n_by_level >= t.n_lines, false) as level_is_error,
     coalesce(2 * c.n_by_text >= t.n_lines, false) as text_is_error,

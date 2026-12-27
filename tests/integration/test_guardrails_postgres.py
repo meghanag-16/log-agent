@@ -12,16 +12,16 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from log_agent import db
-from log_agent.agent import runbooks, service
-from log_agent.agent import store as agent_store
-from log_agent.agent.graph import LogAgent
-from log_agent.detection import store as detection_store
-from log_agent.detection.metrics import Metrics
-from log_agent.guardrails import cache, roles
-from log_agent.ingestion.batch import ingest
-from log_agent.llm.router import Routed
-from log_agent.mcp_server.server import build_server
+from emberwatch import db
+from emberwatch.agent import runbooks, service
+from emberwatch.agent import store as agent_store
+from emberwatch.agent.graph import EmberwatchAgent
+from emberwatch.detection import store as detection_store
+from emberwatch.detection.metrics import Metrics
+from emberwatch.guardrails import cache, roles
+from emberwatch.ingestion.batch import ingest
+from emberwatch.llm.router import Routed
+from emberwatch.mcp_server.server import build_server
 
 pytestmark = pytest.mark.integration
 
@@ -172,7 +172,7 @@ def test_agent_through_reader_role_with_cache_and_injection(reader, runbooks_dir
     prompts = []
 
     def agent():
-        return LogAgent(
+        return EmberwatchAgent(
             s,
             generate=lambda p, *_: prompts.append(p) or Routed(ANSWER, "fake", "model", 0),
             server=build_server(s, embed=fake_embed),
@@ -201,7 +201,7 @@ def test_agent_through_reader_role_with_cache_and_injection(reader, runbooks_dir
 
 
 def test_model_down_gives_a_stored_fallback(loaded, runbooks_dir, fake_embed):
-    from log_agent.agent.graph import ModelUnavailable
+    from emberwatch.agent.graph import ModelUnavailable
 
     conn, s = loaded
     _flag(conn, s, [FAILING])
@@ -209,7 +209,7 @@ def test_model_down_gives_a_stored_fallback(loaded, runbooks_dir, fake_embed):
     def down(*_):
         raise ModelUnavailable("connection refused")
 
-    agent = LogAgent(s, generate=down, server=build_server(s, embed=fake_embed))
+    agent = EmberwatchAgent(s, generate=down, server=build_server(s, embed=fake_embed))
     result, eid = service.explain_anomaly(conn, s, agent, FAILING)
     assert result.source == "fallback"
     row = conn.execute(

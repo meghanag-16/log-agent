@@ -1,6 +1,6 @@
 import pytest
 
-from log_agent.masking.name_slots import mask_name_slots, template_words
+from emberwatch.masking.name_slots import mask_name_slots, template_words
 
 
 @pytest.mark.parametrize(

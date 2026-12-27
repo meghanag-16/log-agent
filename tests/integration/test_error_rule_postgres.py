@@ -3,7 +3,7 @@
 import pytest
 from psycopg import sql
 
-from log_agent.logs.errors import FAILURE_PATTERN, HARMLESS_PATTERN, THROWN_PATTERN, is_error
+from emberwatch.logs.errors import FAILURE_PATTERN, HARMLESS_PATTERN, THROWN_PATTERN, is_error
 
 pytestmark = pytest.mark.integration
 

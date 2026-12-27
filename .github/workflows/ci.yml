@@ -25,6 +25,10 @@ jobs:
       - run: uv sync --locked
       - name: Unit tests
         run: uv run pytest
+      - name: Quality of the incident rules (fails when F1 on BGL drops below the limit)
+        run: uv run emberwatch evals incidents
+      - name: Behaviour under load (fails when work grows faster than the log)
+        run: uv run pytest -m performance
 
   integration-e2e:
     # Starts the same docker compose stack used locally (Postgres + pgvector, Ollama),
@@ -49,15 +53,15 @@ jobs:
       - name: Wait until every service passes the health check
         run: |
           for i in $(seq 1 30); do
-            uv run --env-file .env log-agent-check && exit 0
+            uv run --env-file .env emberwatch check && exit 0
             sleep 5
           done
           exit 1
       - name: SELECT-only role for the agent
         run: |
           sed -i 's/^READONLY_PASSWORD=.*/READONLY_PASSWORD=ci-reader-password/' .env
-          uv run --env-file .env log-agent-guard reader-role
-          uv run --env-file .env log-agent-guard check-reader
+          uv run --env-file .env emberwatch guard reader-role
+          uv run --env-file .env emberwatch guard check-reader
       - name: Integration tests
         run: uv run --env-file .env pytest -m integration
       - name: End-to-end tests

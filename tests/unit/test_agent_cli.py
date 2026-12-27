@@ -1,12 +1,12 @@
 import pytest
 
-from log_agent.agent.cli import (
+from emberwatch.agent.cli import (
     DEFAULT_EVAL_CASES,
     load_eval_cases,
     retrieval_scores,
 )
-from log_agent.agent.runbooks import load_runbooks
-from log_agent.mcp_server.server import TOOL_NAMES, build_server
+from emberwatch.agent.runbooks import load_runbooks
+from emberwatch.mcp_server.server import TOOL_NAMES, build_server
 
 
 def test_retrieval_scores():

@@ -1,7 +1,9 @@
 import urllib.error
 
-from log_agent import checks
-from log_agent.config import load_settings
+import httpx
+
+from emberwatch import checks
+from emberwatch.config import load_settings
 
 
 def test_ollama_reports_missing_models(monkeypatch):
@@ -34,3 +36,26 @@ def test_postgres_unreachable_is_reported(monkeypatch):
     ok, msg = checks.check_postgres(load_settings())
     assert not ok
     assert "cannot connect" in msg
+
+
+def test_a_refused_key_is_reported_and_a_missing_one_is_not(monkeypatch):
+    for name in ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "LANGFUSE_PUBLIC_KEY",
+                 "LANGFUSE_SECRET_KEY", "ALERT_WEBHOOK_URL"):  # fmt: skip
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "old-key")
+    asked = []
+
+    def get(url, **options):
+        asked.append((url, options.get("headers")))
+        return httpx.Response(401)
+
+    monkeypatch.setattr(httpx, "get", get)
+    [(name, (ok, text))] = checks.check_models().items()
+    assert name == "groq" and not ok and "refused" in text and "old-key" not in text
+    assert asked == [("https://api.groq.com/openai/v1/models", {"Authorization": "Bearer old-key"})]
+    assert all(ok for ok, _ in checks.check_recording().values()) and checks.check_alerts()[0]
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk")
+    assert not checks.check_recording()["Langfuse"][0]  # half a pair records nothing
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY")
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "hooks.slack.com/x")
+    assert not checks.check_alerts()[0]

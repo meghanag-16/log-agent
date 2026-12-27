@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from log_agent.logs.formats import FORMATS, LOGHUB_FORMATS, detect_format, parse_line
-from log_agent.logs.timestamps import after, parse_timestamp
+from emberwatch.logs.formats import FORMATS, LOGHUB_FORMATS, detect_format, parse_line
+from emberwatch.logs.timestamps import after, parse_timestamp
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "loghub"
 # One line of each other system format; HDFS and BGL have longer samples in the fixtures.
@@ -117,12 +117,12 @@ def test_web_server_logs():
     assert detect_format([access.format(200)])[0] == "access"
     ok, bad = (parse_line(1, access.format(s), "access") for s in (404, 502))
     assert (ok.level, bad.level) == ("INFO", "ERROR")
-    assert bad.content == '"GET /a?x=1 HTTP/1.1" 502 512'
+    assert bad.content == '"GET /a?x=1 HTTP/1.1" 502 Bad Gateway 512'
     assert parse_timestamp(bad) == datetime(2026, 12, 19, 4, 30)  # in UTC
     nginx = "2026/12/19 10:00:00 [error] 12#7: *1 connect() failed (111: Connection refused)"
     assert detect_format([nginx])[0] == "nginx-error"
     assert parse_line(1, nginx, "nginx-error").level == "ERROR"
-    uvicorn = 'INFO:     127.0.0.1:33748 - "GET /ingest/status HTTP/1.1" {} Service Unavailable'
+    uvicorn = 'INFO:     127.0.0.1:33748 - "GET /logs/BGL HTTP/1.1" {} Service Unavailable'
     assert [parse_line(1, uvicorn.format(s), "plain").level for s in (200, 503)] == [
         "INFO", "ERROR",
     ]  # fmt: skip
@@ -182,3 +182,19 @@ def test_word_of_the_message_is_not_taken_for_a_level():
 def test_unix_times_in_any_unit(stamp, expected):
     line = json.dumps({"ts": stamp, "msg": "x"})
     assert parse_timestamp(parse_line(1, line, "json")) == expected
+
+
+def test_json_logs_of_node_with_numbers_as_levels_and_nested_errors():
+    """pino and bunyan write 50 for an error, and the reason in a field of its own."""
+    line = ('{"level": 50, "time": 1766138400000, "msg": "payment failed", '
+            '"err": {"message": "card service timed out"}}')  # fmt: skip
+    rec = parse_line(1, line, detect_format([line] * 3)[0])
+    assert (rec.level, rec.content) == ("ERROR", "payment failed: card service timed out")
+    levels = {10: "DEBUG", 30: "INFO", 40: "WARN", 60: "FATAL"}
+    for number, name in levels.items():
+        assert parse_line(1, line.replace("50", str(number), 1), "json").level == name
+
+
+def test_a_time_of_hundreds_of_digits_ends():
+    rec = parse_line(1, json.dumps({"time": "9" * 400, "msg": "x"}), "json")
+    assert parse_timestamp(rec) is None

@@ -15,11 +15,11 @@ import pytest
 from dbt.cli.main import dbtRunner
 from psycopg import sql
 
-from log_agent.deploy_diff import store
-from log_agent.deploy_diff.suggest import suggest
-from log_agent.deploy_diff.windows import WindowSpec, data_range, run_diff
-from log_agent.ingestion.batch import ingest
-from log_agent.ingestion.labels import load_labels
+from emberwatch.deploy_diff import store
+from emberwatch.deploy_diff.suggest import suggest
+from emberwatch.deploy_diff.windows import WindowSpec, data_range, run_diff
+from emberwatch.ingestion.batch import ingest
+from emberwatch.ingestion.labels import load_labels
 
 pytestmark = pytest.mark.e2e
 

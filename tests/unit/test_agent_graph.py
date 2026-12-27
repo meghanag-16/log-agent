@@ -7,9 +7,9 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from log_agent.agent.graph import LogAgent, ModelUnavailable, ToolCallError
-from log_agent.config import load_settings
-from log_agent.llm.router import Routed
+from emberwatch.agent.graph import EmberwatchAgent, ModelUnavailable, ToolCallError
+from emberwatch.config import load_settings
+from emberwatch.llm.router import Routed
 
 RUN_ID = "8748746a-096e-4032-9781-58955bc8b055"
 GOOD = {
@@ -102,7 +102,9 @@ def make_agent(server, answer=GOOD, prompts=None, **kwargs):
         return Routed(item, "fake", "model", 0)
 
     kwargs.setdefault("cache", None)
-    return LogAgent(load_settings(), generate=generate, mask=fake_mask, server=server, **kwargs)
+    return EmberwatchAgent(
+        load_settings(), generate=generate, mask=fake_mask, server=server, **kwargs
+    )
 
 
 def test_anomaly_flow(fake_server):
@@ -208,7 +210,7 @@ def test_slow_tool_is_cut_off(fake_server):
 
 
 def test_mask_context_masks_log_text_only_and_counts_once_per_use():
-    from log_agent.agent.graph import mask_context
+    from emberwatch.agent.graph import mask_context
 
     ctx = {
         "anomaly": {"model": "SECRET-NAME"},  # not log text: left alone
@@ -225,7 +227,7 @@ def test_mask_context_masks_log_text_only_and_counts_once_per_use():
 
 
 def test_mask_context_masks_names_in_template_slots():
-    from log_agent.agent.graph import mask_context
+    from emberwatch.agent.graph import mask_context
 
     ctx = {
         "sequence": {
@@ -252,7 +254,7 @@ def test_retry_is_marked_as_one_and_long_prompts_warn(fake_server):
         retries.append(retry)
         return Routed(GOOD if retry else {"summary": ""}, "fake", "model", 0)
 
-    agent = LogAgent(
+    agent = EmberwatchAgent(
         dataclasses.replace(load_settings(), llm_num_ctx=100),
         generate=generate,
         mask=fake_mask,
@@ -269,7 +271,7 @@ def test_backup_answer_of_the_local_model_is_not_cached(fake_server, monkeypatch
     monkeypatch.setenv("GROQ_API_KEY", "k")
 
     def explain(provider):
-        agent = LogAgent(
+        agent = EmberwatchAgent(
             load_settings(), generate=lambda *_: Routed(GOOD, provider, "m", 0),
             mask=fake_mask, server=fake_server, cache=DictCache(),
         )  # fmt: skip

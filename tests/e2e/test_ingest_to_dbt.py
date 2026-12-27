@@ -12,13 +12,13 @@ import pytest
 from dbt.cli.main import dbtRunner
 from psycopg import sql
 
-from log_agent.config import load_settings
-from log_agent.ingestion.batch import ingest
-from log_agent.ingestion.labels import load_labels
-from log_agent.logs.errors import is_error
-from log_agent.parsing.template_parser import extract_params, variable_positions
-from log_agent.pipeline.analysis import analyse_file
-from log_agent.sources import StoredSource
+from emberwatch.config import load_settings
+from emberwatch.ingestion.batch import ingest
+from emberwatch.ingestion.labels import load_labels
+from emberwatch.logs.errors import is_error
+from emberwatch.parsing.template_parser import extract_params, variable_positions
+from emberwatch.pipeline.analysis import analyse_file
+from emberwatch.sources import StoredSource
 
 pytestmark = pytest.mark.e2e
 

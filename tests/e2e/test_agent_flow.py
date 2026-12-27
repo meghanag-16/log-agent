@@ -12,17 +12,17 @@ import pytest
 from dbt.cli.main import dbtRunner
 from psycopg import sql
 
-from log_agent.agent import runbooks, service
-from log_agent.agent import store as agent_store
-from log_agent.agent.graph import LogAgent
-from log_agent.config import load_settings
-from log_agent.deploy_diff import store as diff_store
-from log_agent.deploy_diff.windows import WindowSpec, run_diff
-from log_agent.detection.runner import run_detection
-from log_agent.ingestion.batch import ingest
-from log_agent.ingestion.labels import load_labels
-from log_agent.mcp_server import tools
-from log_agent.mcp_server.server import ollama_embedder
+from emberwatch.agent import runbooks, service
+from emberwatch.agent import store as agent_store
+from emberwatch.agent.graph import EmberwatchAgent
+from emberwatch.config import load_settings
+from emberwatch.deploy_diff import store as diff_store
+from emberwatch.deploy_diff.windows import WindowSpec, run_diff
+from emberwatch.detection.runner import run_detection
+from emberwatch.ingestion.batch import ingest
+from emberwatch.ingestion.labels import load_labels
+from emberwatch.mcp_server import tools
+from emberwatch.mcp_server.server import ollama_embedder
 
 pytestmark = [pytest.mark.e2e, pytest.mark.ollama]
 
@@ -72,7 +72,7 @@ def test_agent_explains_a_flagged_block_and_a_diff(
 
         flagged = tools.list_anomalies(conn, s.detection_schema, limit=1)["blocks"]
         assert flagged
-        agent = LogAgent(s, stdio=True)
+        agent = EmberwatchAgent(s, stdio=True)
         result, eid = service.explain_anomaly(conn, s, agent, flagged[0]["block_id"])
         assert eid is not None
         assert result.tools_called == ["get_anomaly", "get_block_sequence", "search_runbooks"]
@@ -85,7 +85,7 @@ def test_agent_explains_a_flagged_block_and_a_diff(
         diff = run_diff(conn, s.dbt_schema, window)
         diff_store.create_tables(conn, s.diff_schema)
         diff_id = diff_store.save_diff(conn, s.diff_schema, diff, None, "typed")
-        out, _ = service.explain_diff(conn, s, LogAgent(s), diff_id=diff_id)
+        out, _ = service.explain_diff(conn, s, EmberwatchAgent(s), diff_id=diff_id)
         summary = conn.execute(
             sql.SQL("SELECT summary FROM {}.diff_runs WHERE diff_id = %s").format(
                 sql.Identifier(s.diff_schema)

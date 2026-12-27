@@ -1,155 +1,238 @@
-"""The dashboard's one page renders on canned API answers, on an empty database and on an
-API that is down; its buttons call the right endpoints; only the five palette colours
-are used."""
+"""The four pages of the dashboard on the real API with the example logs: no database, no model,
+no cluster. Only the palette colours are used."""
 
+import dataclasses
 import re
+import time
 from pathlib import Path
 
+import httpx
 import pytest
+from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 
-from log_agent.dashboard import client, launcher, theme
+from emberwatch.api import answers
+from emberwatch.api.app import create_app
+from emberwatch.config import load_settings
+from emberwatch.dashboard import client, home, launcher, theme, ui
 
+ROOT = Path(__file__).resolve().parents[2]
 DASHBOARD = Path(theme.__file__).parent
-
-RUN = {
-    "run_id": "11111111-1111-1111-1111-111111111111", "created_at": "2026-12-18 10:00:00",
-    "model": "random_forest", "split": "time", "params": {"n_estimators": 200}, "threshold": 0.5,
-    "n_train": 80, "n_test": 20, "n_test_anomalies": 4, "precision": 1.0, "recall": 0.75,
-    "f1": 0.857, "tp": 3, "fp": 0, "fn": 1, "tn": 16, "train_seconds": 0.4, "n_templates": 7,
-    "n_flagged": 5,
-}  # fmt: skip
-EXPLANATION = {
-    "explanation_id": "22222222-2222-2222-2222-222222222222", "created_at": "2026-12-18 10:01",
-    "kind": "anomaly", "target_id": "blk_1", "run_id": RUN["run_id"], "llm_model": "qwen3:1.7b",
-    "summary": "A write failed.", "likely_cause": "A DataNode reset.",
-    "suggested_next_step": "Check the DataNode.", "runbook_ids": ["write-pipeline-exception"],
-    "tools_called": ["get_anomaly", "get_block_sequence", "search_runbooks"],
-    "masked_entities": 2, "prompt_chars": 3000, "latency_ms": 21400.0, "source": "model",
-    "attempts": 2, "problems": [],
-    "injection_flags": [{"where": "line 3", "rules": ["override_instructions"], "text": "x"}],
-}  # fmt: skip
-TEMPLATE = "Got exception while serving <BLOCK_ID> to <IP>:"
-REPORT = {
-    "dataset": {"counts": {"raw_logs": 11175629, "log_line_sessions": 1, "templates": 47,
-                           "session_labels": 575061}, "labelled_anomalies": 16838,
-                "checkpoints": []},
-    "errors": {"n_lines": 11175629, "n_error_lines": 362793, "start": "2008-11-09 20:35:00",
-               "end": "2008-11-11 11:16:00"},
-    "runs": [RUN, RUN | {"model": "isolation_forest", "f1": 0.43}],
-    "run": RUN,
-    "incidents": [
-        {"error_templates": [6], "n_blocks": 3, "n_confirmed": 3, "max_score": 0.99,
-         "blocks": ["blk_1", "blk_3"], "example_block": "blk_1",
-         "templates": [{"template_id": 6, "template": TEMPLATE}], "explanation": EXPLANATION},
-        {"error_templates": [], "n_blocks": 1, "n_confirmed": 0, "max_score": 0.6,
-         "blocks": ["blk_2"], "example_block": "blk_2", "templates": [], "explanation": None},
-    ],
-    "rises": [
-        {"rank": 1, "at": "2008-11-09 21:41:00", "share_before": 0.0096, "share_after": 0.7061,
-         "jump_points": 69.65, "lines_after": 103838,
-         "diff": {"summary": "Serving errors rose.", "n_error_changes": 17}},
-        {"rank": 2, "at": "2008-11-10 03:00:00", "share_before": 0.01, "share_after": 0.05,
-         "jump_points": 4.0, "lines_after": 1000, "diff": None},
-    ],
-    "cache": {"entries": 3, "hits": 4, "hit_rate": 0.4,
-              "explanations_by_source": {"model": 6, "cache": 4}},
-}  # fmt: skip
-EMPTY = {
-    "dataset": {"counts": {"raw_logs": 0}},
-    "errors": None, "runs": [], "run": None, "incidents": None, "rises": None, "cache": None,
-}  # fmt: skip
-ANSWERS = {
-    "/report": REPORT,
-    "/blocks/blk_1": {
-        "block_id": "blk_1", "n_events": 1, "events": [], "label": "Anomaly",
-        "lines": [{"ts": "2008-11-10 10:00:00", "level": "WARN", "component": "dfs.DataNode",
-                   "text": TEMPLATE, "template_id": 6}],
-    },
-    "/diff/timeline": [{"minute": f"2008-11-09 21:{m:02d}:00", "n_lines": 100 + m,
-                        "n_error_lines": m} for m in range(30)],
-}  # fmt: skip
+LOG = "2026-12-19 10:00:00 INFO started\n" + "2026-12-19 10:05:00 ERROR disk full\n" * 12
 
 
 @pytest.fixture
-def api(monkeypatch):
-    """Canned answers; every POST is recorded."""
-    answers = dict(ANSWERS)
-    posts: list[tuple[str, dict | None, dict]] = []
+def api(tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("EMBERWATCH_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("OLLAMA_DISABLED", "1")
+    monkeypatch.setenv("OLLAMA_HOST", "http://127.0.0.1:9")
+    for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(answers, "PATH", tmp_path / "answers.json")
+    s = dataclasses.replace(
+        load_settings(),
+        database_url="postgresql://x:y@127.0.0.1:1/none",
+        readonly_database_url=None,
+    )
+    calls = []
 
-    def fake_get(path, **params):
-        if path not in answers:
-            raise client.ApiError(404, f"no canned answer for {path}")
-        return answers[path]
+    with TestClient(create_app(s)) as server:
 
-    def fake_post(path, json=None, **params):
-        posts.append((path, json, params))
-        return EXPLANATION if path.startswith("/explain") else {"summary": "Rose."}
+        def send(method, url, timeout=None, **kwargs):
+            calls.append((method, url.removeprefix(client.API_URL)))
+            return server.request(method, url.removeprefix(client.API_URL), **kwargs)
 
-    monkeypatch.setattr(client, "get", fake_get)
-    monkeypatch.setattr(client, "post", fake_post)
-    return answers, posts
+        monkeypatch.setattr(httpx, "request", send)
+        yield calls
 
 
-def _app() -> AppTest:
-    return AppTest.from_file(str(DASHBOARD / "app.py"), default_timeout=30)
+def _page(name):
+    def script(name):
+        import importlib
+
+        importlib.import_module(f"emberwatch.dashboard.{name}").render()
+
+    return AppTest.from_function(script, args=(name,), default_timeout=60).run()
 
 
-def test_page_shows_what_the_agent_found(api):
-    at = _app().run()
+def _click(at, label):
+    [button] = [b for b in at.button if b.label == label]
+    button.click().run()
     assert not at.exception, at.exception
-    assert at.title[0].value == "log-agent"
-    values = {m.label: m.value for m in at.metric}
-    assert values["Log lines analysed"] == "11,175,629"
-    assert values["Error lines"] == "362,793"
-    assert values["Blocks flagged"] == "3"  # tp + fp of the test part
-    assert values["Distinct causes"] == "2"
-    assert values["Detection F1"] == "0.857"
-    text = " ".join(m.value for m in at.markdown)
-    assert "A DataNode reset." in text and "Check the DataNode." in text
-    assert "Serving errors rose." in text
-    assert [h.value for h in at.header] == [
-        "What went wrong", "When errors rose", "How reliable this is"
-    ]  # fmt: skip
 
 
-def test_explain_buttons_call_the_api(api):
-    _, posts = api
-    at = _app().run()
-    labels = [b.label for b in at.button]
-    assert labels.count("Explain this cause") == 1  # only the unexplained cause
-    assert labels.count("Explain this rise") == 1
-    next(b for b in at.button if b.label == "Explain this cause").click().run()
-    assert posts[-1][0] == "/explain/blk_2" and posts[-1][2]["run_id"] == RUN["run_id"]
+def _only_errors(at):
+    return [t for t in at.toggle if t.label.startswith("Only error lines")]
 
 
-def test_run_the_agent_explains_everything_missing(api):
-    _, posts = api
-    at = _app().run()
-    next(b for b in at.button if b.label == "Run the agent").click().run()
-    assert not at.exception, at.exception
-    assert [p[0] for p in posts] == ["/explain/blk_2", "/diff"]
-    assert posts[1][1]["suggested"] == 2
+def _shown(at):
+    return " ".join(str(e.value) for kind in (at.markdown, at.caption, at.code) for e in kind)
 
 
-def test_empty_database_shows_the_setup_commands(api):
-    answers, _ = api
-    answers["/report"] = EMPTY
-    at = _app().run()
-    assert not at.exception, at.exception
-    assert "Nothing analysed yet" in at.info[0].value
-    assert "log-agent-ingest" in at.code[0].value
+def test_home_tells_what_it_is_and_asks_nothing(api):
+    at = AppTest.from_file(str(DASHBOARD / "app.py"), default_timeout=60).run()
+    assert not at.exception and "what broke" in at.title[0].value
+    assert "What you get" in [h.value for h in at.header]
+    text = re.sub(r"base64,[^\"]+", "", _shown(at))  # without the photo
+    assert "F1" not in text and api == []
 
 
-def test_down_api_shows_the_reason(monkeypatch):
-    def down(*a, **k):
-        raise client.ApiError(None, "cannot reach the API")
+def test_photo_on_the_home_page_is_there_with_its_credit(api):
+    at = AppTest.from_file(str(DASHBOARD / "app.py"), default_timeout=60).run()
+    assert home.PHOTO.read_bytes().startswith(b"\xff\xd8")  # a JPEG
+    assert 'src="data:image/jpeg;base64,' in _shown(at)
+    assert home.PHOTO_CREDIT in [c.value for c in at.caption]
 
-    monkeypatch.setattr(client, "get", down)
-    monkeypatch.setattr(client, "post", down)
-    at = _app().run()
-    assert not at.exception, at.exception
-    assert "cannot reach the API" in at.error[0].value
+
+def test_hdfs_page_follows_the_chosen_line(api):
+    at = _page("hdfs")
+    assert not at.exception and "PacketResponder" in _shown(at)
+    at.number_input(key="hdfs_line").set_value(1).run()
+    raw = (ROOT / "demo/HDFS_sample.log").read_text().splitlines()[0]
+    assert raw in [c.value for c in at.code]
+    scores = at.dataframe[1].value
+    assert "Random forest" in str(scores) and scores["F1"].max() == pytest.approx(0.998, abs=0.001)
+
+
+def test_bgl_demo_plays_to_the_report_and_every_incident_can_be_opened(api):
+    at = _page("bgl")
+    assert not at.exception
+    _click(at, "Play")  # no recorded answer here, so the agent works on it (by rules)
+    assert ("POST", "/logs/bgl-sample/investigate") in api
+    seen = [at.get("progress")[0].proto.text]
+    for _ in range(3):
+        _click(at, "Next")
+        seen.append(at.get("progress")[0].proto.text)
+    assert [s[:6] for s in seen] == ["1 of 4", "2 of 4", "3 of 4", "4 of 4"]
+    assert "Likely cause" in _shown(at) and "rules, because no model" in _shown(at)
+    # The explorer below has the machines of the incident, and says that they are real names.
+    assert "Machines affected" in _shown(at) and "R" in _shown(at)
+
+
+def test_live_page_takes_pasted_lines_and_explains_how_to_connect(api):
+    at = _page("live")
+    assert not at.exception and "watch --kubernetes" in _shown(at)
+    at.radio(key="own_how").set_value("Paste lines").run()
+    at.text_area(key="own_text").set_value(LOG).run()
+    _click(at, "Analyse")
+    assert [m.value for m in at.metric if m.label == "Error lines"] == ["12"]
+    _click(at, "Investigate with the agent")
+    assert "disk full" in _shown(at) and "Likely cause" in _shown(at)
+
+
+def test_a_message_and_a_line_of_an_incident_are_shown_once(api):
+    at = _page("live")
+    at.radio(key="own_how").set_value("Paste lines").run()
+    long = "disk full " + "while the report was written " * 5
+    at.text_area(key="own_text").set_value(LOG.replace("disk full", long)).run()
+    _click(at, "Analyse")
+    assert [c.value for c in at.code if "disk full" in c.value] == [long.strip()]
+    at.text_area(key="own_text").set_value(LOG).run()
+    _click(at, "Analyse")
+    assert not [c for c in at.code if "disk full" in c.value]  # its row shows all of it
+    # The recorded run and the connection tips are tabs of the same page, without tables.
+    incidents, around, changes = (t.value for t in at.dataframe)
+    assert len(incidents) == 1 and list(around["Line"]) == list(range(1, 14))
+    assert "Before" in changes and not _only_errors(at)
+
+
+def test_all_error_lines_can_be_listed_when_the_lines_around_leave_some_out(api):
+    at = _page("live")
+    at.radio(key="own_how").set_value("Paste lines").run()
+    at.text_area(key="own_text").set_value(LOG + "2026-12-19 10:05:30 ERROR disk full\n" * 60).run()
+    _click(at, "Analyse")
+    [only] = _only_errors(at)
+    assert [len(t.value) for t in at.dataframe if "Level" in t.value] == [46]
+    only.set_value(True).run()
+    assert [len(t.value) for t in at.dataframe if "Level" in t.value] == [72]
+
+
+def test_an_incident_has_one_table_in_view_and_the_others_folded(api):
+    at = _page("live")
+    at.radio(key="own_how").set_value("Paste lines").run()
+    other = "2026-12-19 10:05:30 ERROR connection to the store refused\n" * 3
+    at.text_area(key="own_text").set_value(LOG + other).run()
+    _click(at, "Analyse")
+    folded = [t for e in at.expander for t in e.dataframe]
+    assert len(at.dataframe) == 3 and len(folded) == 2
+    assert "2 different error messages" in _shown(at)
+
+
+def test_the_switch_for_all_lines_counts_for_the_demo_too(api):
+    at = _page("bgl")
+    at.toggle(key="bgl_whole").set_value(True).run()
+    api.clear()
+    [b for b in at.button if b.label == "Play"][0].click().run()
+    # There is no database here, so the page says so and does not play the extract instead.
+    assert ("GET", "/logs/BGL") in api and not any("bgl-sample" in path for _, path in api)
+    assert at.error and not at.get("progress")
+
+
+def test_the_numbers_of_the_bgl_page_follow_the_switch(api):
+    at = _page("bgl")
+    assert "29,901" in _shown(at) and "half a minute" not in _shown(at)  # no recorded answer
+    at.toggle(key="bgl_whole").set_value(True).run()
+    assert "29,901" not in _shown(at) and "the whole log, seven months" in _shown(at)
+
+
+def _live(monkeypatch, api, tmp_path, text):
+    log = tmp_path / "live.log"
+    log.write_text("")
+    monkeypatch.setenv("LOG_FILES_ROOT", str(tmp_path))
+    at = _page("live")
+    at.radio(key="own_how").set_value("Follow a file").run()
+    at.text_input(key="own_path").set_value("live.log").run()
+    at.button(key="own_start").click().run()
+    _add(log, text)
+    _wait_for(at, text)
+    return at, log
+
+
+def _add(log, text):
+    with log.open("a") as f:
+        f.write(text)
+
+
+def _list(at):
+    return next(t.value for t in at.dataframe if "Main message" in t.value)
+
+
+def _wait_for(at, text):
+    """Runs the page, as its timer does, until the last line of the text was read. The page asks
+    for its numbers first, so lines that come in while it is drawn count from the next time on."""
+    last = text.splitlines()[-1].split(" ", 3)[3]
+    for _ in range(100):
+        at.run()
+        if any(last in str(t.value) for t in at.dataframe if "Message (masked)" in t.value):
+            at.run()
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"{last} was not read")
+
+
+def test_the_list_of_a_live_log_says_the_same_as_the_numbers_above_it(api, monkeypatch, tmp_path):
+    at, log = _live(monkeypatch, api, tmp_path, LOG)
+    more = "2026-12-19 10:05:40 ERROR disk full\n" * 8 + "2026-12-19 10:05:41 INFO after it\n"
+    _add(log, more)
+    _wait_for(at, more)
+    assert [m.value for m in at.metric if m.label == "Error lines"] == ["20"]
+    assert list(_list(at)["Error lines"]) == [20]
+    assert not [b for b in at.button if "Refresh" in b.label]
+
+
+def test_a_cluster_that_cannot_be_reached_is_an_error_on_the_page(api, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    at = _page("live")
+    _click(at, "Start")
+    assert "kubectl is not installed" in at.error[0].value
+
+
+@pytest.mark.parametrize("name", ["hdfs", "bgl"])
+def test_a_page_without_the_api_says_how_to_start_it(monkeypatch, name):
+    monkeypatch.setattr(client, "API_URL", "http://127.0.0.1:9")
+    at = _page(name)
+    assert not at.exception and "emberwatch api" in at.error[0].value
 
 
 def test_only_palette_colours_are_used():
@@ -162,7 +245,54 @@ def test_only_palette_colours_are_used():
             assert value.lower() in allowed, key
 
 
-def test_launcher_passes_the_dark_theme():
+def test_text_of_a_log_cannot_become_markup():
+    assert ui.plain("![x](http://a) <b>") == r"!\[x\](http\://a) \<b\>"
+    assert "<img" not in ui.card("a", "<img src=x>", "sky")
+
+
+def test_message_of_an_incident_is_shown_as_text(api):
+    def script():
+        from emberwatch.dashboard import ui
+
+        ui.incident({"severity": "high", "start": None, "n_errors": 3, "layers": ["system"],
+                     "template": "<script>x</script>\n\n# no heading"})  # fmt: skip
+
+    [card] = AppTest.from_function(script).run().markdown
+    assert "&lt;script&gt;x&lt;/script&gt; # no heading" in card.value
+
+
+def test_charts_have_a_padding_for_each_side():
+    # A single number is valid for Vega-Lite, but the chart of Streamlit stops with an error.
+    assert set(ui.PADDING) == {"left", "right", "top", "bottom"}
+
+
+def test_the_token_of_the_api_is_sent_only_when_there_is_one(monkeypatch):
+    sent = []
+
+    def answer(method, url, **kwargs):
+        sent.append(kwargs.get("headers"))
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(httpx, "request", answer)
+    monkeypatch.delenv("API_TOKEN", raising=False)
+    client.get("/results")
+    monkeypatch.setenv("API_TOKEN", "abc")
+    client.get("/results")
+    assert sent == [None, {"Authorization": "Bearer abc"}]
+
+
+def test_launcher_passes_the_theme_and_stays_on_this_machine():
     args = launcher.streamlit_args(["--server.port", "8502"])
     assert args[:3] == ["streamlit", "run", str(launcher.APP)]
     assert "--theme.base=dark" in args and args[-2:] == ["--server.port", "8502"]
+    assert "--server.address=127.0.0.1" in args
+
+
+def test_an_incident_is_over_after_a_whole_minute_without_errors():
+    from emberwatch.dashboard.live import _quiet
+
+    incident = {"end": "2026-12-26 15:21:00"}  # its last minute was 15:20
+    assert not _quiet(incident, "2026-12-26 15:20:00")
+    assert not _quiet(incident, "2026-12-26 15:21:00")  # this minute is still running
+    assert _quiet(incident, "2026-12-26 15:22:00")
+    assert not _quiet({"end": None}, None)

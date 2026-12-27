@@ -40,3 +40,6 @@ rts: kernel terminated for reason <*>,bgl-kernel-interrupt
 Lustre mount FAILED : <*> : block_id : location,bgl-file-system-mount
 Power Good signal deactivated: <*> A service action may be required.,bgl-hardware-fault
 machine check interrupt (bit=<*>): L2 dcache unit <*> parity error,bgl-hardware-fault
+OOMKilled: container <*> was terminated (exit code <NUM>),container-restarts
+ImagePullBackOff: container <*> cannot start,container-restarts
+the pod restarts again and again after the last rollout,container-restarts

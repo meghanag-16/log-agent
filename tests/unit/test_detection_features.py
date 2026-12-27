@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from log_agent.detection.features import build_matrix, build_vocabulary, load_block_data
+from emberwatch.detection.features import build_matrix, build_vocabulary, load_block_data
 
 
 def test_vocabulary_is_sorted_and_unique():

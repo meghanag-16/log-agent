@@ -2,14 +2,14 @@ from datetime import datetime
 
 import pytest
 
-from log_agent.ingestion import labels
-from log_agent.ingestion.batch import log_files, read_numbered_lines
-from log_agent.ingestion.pipeline import build_rows
-from log_agent.ingestion.sessions import sessions_for
-from log_agent.logs.formats import parse_line
-from log_agent.logs.timestamps import parse_timestamp
-from log_agent.parsing.template_parser import TemplateParser
-from log_agent.pipeline.lines import LogPipeline, Settings, settings_for
+from emberwatch.ingestion import labels
+from emberwatch.ingestion.batch import log_files, read_numbered_lines
+from emberwatch.ingestion.pipeline import build_rows
+from emberwatch.ingestion.sessions import sessions_for
+from emberwatch.logs.formats import parse_line
+from emberwatch.logs.timestamps import parse_timestamp
+from emberwatch.parsing.template_parser import TemplateParser
+from emberwatch.pipeline.lines import LogPipeline, Settings, settings_for
 
 # --- labels -------------------------------------------------------------------------
 
@@ -93,7 +93,7 @@ def test_build_rows_skips_blank_lines_masks_and_links_sessions(fixtures_dir):
     )
     assert len(log_rows) == len(lines) - 1
     assert all(r[0] == "HDFS_v1" and r[3] is not None for r in log_rows)  # dataset, ts
-    assert all("blk_" not in r[9] and "10.0." not in r[9] for r in log_rows)  # masked
+    assert all("blk_" not in r[10] and "10.0." not in r[10] for r in log_rows)  # masked
     last_no = lines[-2][0]  # the last line names two blocks
     assert sorted(s for _, _, n, s in session_rows if n == last_no) == [
         "blk_-4444444444444444444",
@@ -107,6 +107,8 @@ def test_build_rows_keeps_bgl_line_label(fixtures_dir):
     log_rows, session_rows, _ = build_rows(_pipeline("BGL"), "BGL", "BGL.log", lines)
     got = {r[7] for r in log_rows}  # label column
     assert "-" in got and len(got) > 1  # normal and alert lines
+    assert all(r[8] and r[8].startswith("R") for r in log_rows)  # the node, unmasked
+    assert not any(r[8] in r[10] for r in log_rows)
     assert session_rows == []
 
 
@@ -117,14 +119,14 @@ def test_build_rows_drops_nul_bytes_and_nul_only_lines(fixtures_dir):
     assert len(log_rows) == 1
     assert not any("\x00" in v for v in log_rows[0] if isinstance(v, str))
     clean, _, _ = build_rows(_pipeline("BGL"), "BGL", "BGL.log", [(1, first)])
-    assert log_rows[0][8] == clean[0][8]  # same content as the line without NUL bytes
+    assert log_rows[0][9] == clean[0][9]  # same content as the line without NUL bytes
 
 
 # --- template accuracy ------------------------------------------------------------------
 
 
 def test_grouping_accuracy_counts_only_exact_groups():
-    from log_agent.ingestion.accuracy import grouping_accuracy
+    from emberwatch.ingestion.accuracy import grouping_accuracy
 
     assert grouping_accuracy(["a", "a", "b"], [1, 1, 2]) == 1.0
     assert grouping_accuracy(["a", "a", "b"], [1, 1, 1]) == 0.0  # one merged group

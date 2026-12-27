@@ -1,7 +1,7 @@
 -- One row per time window that has log lines. BGL has a label on every line, and a
 -- window is anomalous when any of its lines carries an alert label (the usual rule for
 -- this dataset). HDFS_v1 has labels per block, so is_anomaly is NULL there.
--- log_agent/pipeline/windows.py cuts the same windows for logs that are not stored.
+-- emberwatch/pipeline/windows.py cuts the same windows for logs that are not stored.
 select
     dataset,
     date_bin(

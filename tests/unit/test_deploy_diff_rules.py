@@ -2,8 +2,8 @@ from datetime import datetime
 
 import pytest
 
-from log_agent.deploy_diff.suggest import Candidate, pick_spaced
-from log_agent.deploy_diff.windows import (
+from emberwatch.deploy_diff.suggest import Candidate, pick_spaced
+from emberwatch.deploy_diff.windows import (
     DiffResult,
     TemplateWindowCount,
     WindowSpec,

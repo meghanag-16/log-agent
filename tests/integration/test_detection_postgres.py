@@ -9,7 +9,7 @@ import uuid
 import pytest
 from psycopg import sql
 
-from log_agent.detection.runner import run_detection
+from emberwatch.detection.runner import run_detection
 
 pytestmark = pytest.mark.integration
 

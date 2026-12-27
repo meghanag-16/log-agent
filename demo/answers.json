@@ -1,0 +1,587 @@
+{
+ "bgl-sample/1": {
+  "incident": 1,
+  "question": null,
+  "report": {
+   "summary": "On 2005-09-10 between 23:40 and 23:47 the ciod application logged 2560 fatal errors while trying to load program images, most reporting \u201cinvalid or missing program image, Permission denied\u201d and some reporting \u201cNo such file or directory\u201d.",
+   "likely_cause": "Missing or unreadable program image files (or incorrect permissions on the files/directories) caused ciod to fail loading the requested binaries.",
+   "confidence": "medium",
+   "evidence": [
+    "E1",
+    "E3",
+    "E4",
+    "E2"
+   ],
+   "next_steps": [
+    "Check that the files referenced in the error messages (e.g., /bgl/apps/swl-prep/rky-swl/MPI-PERF/IMB/perf_tests/IMB-MPI1.*) exist on the filesystem and have read/execute permissions for the user running ciod.",
+    "Verify that the filesystem containing those paths is correctly mounted and not in a read\u2011only or failed state.",
+    "Review recent deployments or configuration changes that might have altered or removed the program images or changed their permissions.",
+    "If files are missing or permissions are wrong, restore them from a known good backup or correct the permissions (e.g., chmod/chown).",
+    "Restart the ciod service or the affected jobs and monitor the logs for recurrence of the loading errors."
+   ]
+  },
+  "model": "groq:openai/gpt-oss-120b",
+  "problem_id": "3ce0ba8eb278",
+  "seconds": 10.54,
+  "runbooks": [
+   "crash-or-bad-release",
+   "bgl-application-io"
+  ],
+  "checks": [
+   {
+    "id": "E1",
+    "check": "get_incident",
+    "args": {
+     "incident": 1
+    },
+    "why": "what happened, and why it was flagged",
+    "by": "start",
+    "ok": true,
+    "text": "log: BGL sample\nincident: 1\nseverity: critical\nstart: 2005-09-10 23:40:00\nend: 2005-09-10 23:47:00\nlines: [45, 2604]\nn_errors: 2560\ntemplate: ciod: Error loading <PATH>: invalid or missing program image, Permission denied\nn_lines: 2560\nn_fatal: 2560\nreasons: ['2560 FATAL lines', '2 error pattern(s) seen for the first time', '1 error pattern(s) far above their usual rate']\nerrors_by_layer: application=2560\nerror_patterns:\n- pattern_id=7, template=ciod: Error loading <PATH>: invalid or missing program image, Permission denied, n_errors=2048, level=FATAL, layer=application, component=APP, new=True, first_seen=2005-09-10 23:40:52, spike=False\n- pattern_id=8, template=ciod: Error loading <*> invalid or missing program image, No such file or directory, n_errors=512, level=FATAL, layer=application, component=APP, new=True, first_seen=2005-09-10 23:45:46, spike=True\nn_error_patterns: 2\nearlier_in_this_log: count=0",
+    "used": true
+   },
+   {
+    "id": "E2",
+    "check": "past_incidents",
+    "args": {
+     "incident": 1
+    },
+    "why": "whether this problem is known from other logs",
+    "by": "start",
+    "ok": true,
+    "text": "known:\n- template=ciod: Error loading <PATH>: invalid or missing program image, Permission denied, seen_in_other_logs=2, last_seen=BGL.log, 2005-12-06 05:50:21\n- template=ciod: Error loading <*> invalid or missing program image, No such file or directory, seen_in_other_logs=3, last_seen=BGL, 2005-06-03 16:17:40, unconfirmed_cause_suggested_before=Missing or unreadable program image files and job I/O directories caused ciod to fail loading programs (e.g., /home/yates//bandwidth.rts) and to reject LOGIN chdir operations, matching the \"missing program im...",
+    "used": true
+   },
+   {
+    "id": "E3",
+    "check": "show_lines",
+    "args": {
+     "pattern_id": 7,
+     "incident": 1
+    },
+    "why": "see specific paths and context for Permission denied errors",
+    "by": "model",
+    "ok": true,
+    "text": "log lines:\nline 45: 2005-09-10 23:40:52 FATAL APP: ciod: Error loading /bgl/apps/swl-prep/rky-swl/MPI-PERF/IMB/perf_tests/IMB-MPI1.22MB: invalid or missing program image, Permission denied (pattern 7, about 50% of its lines)\nline 1069: 2005-09-10 23:43:25 FATAL APP: ciod: Error loading /bgl/apps/swl-prep/rky-swl/MPI-PERF/IMB/perf_tests/IMB-MPI1.14MB: invalid or missing program image, Permission denied (pattern 7, about 50% of its lines)",
+    "used": true
+   },
+   {
+    "id": "E4",
+    "check": "show_lines",
+    "args": {
+     "pattern_id": 8,
+     "incident": 1
+    },
+    "why": "see specific paths and context for No such file or directory errors",
+    "by": "model",
+    "ok": true,
+    "text": "log lines:\nline 2093: 2005-09-10 23:45:46 FATAL APP: ciod: Error loading /bgl/apps/swl-prep/rky-swl/MPI-PERF/IMB/perf_tests/IMB-MPI1.5124KB: invalid or missing program image, No such file or directory (pattern 8, about 100% of its lines)",
+    "used": true
+   },
+   {
+    "id": "E5",
+    "check": "search_runbooks",
+    "args": {
+     "query": "missing program image files"
+    },
+    "why": "get advice on handling missing program image errors",
+    "by": "model",
+    "ok": true,
+    "text": "<runbook id=\"crash-or-bad-release\" section=\"Likely causes\">\nA program crashes or fails in its own code\n- A new release with a bug, or a change in the data it receives.\n- A setting, file or package that is missing in this environment.\n- A database schema that does not match the version of the program.\n</runbook>\n<runbook id=\"crash-or-bad-release\" section=\"Next steps\">\nA program crashes or fails in its own code\n1. Open the place that threw the error and check which value was unexpected.\n2. If the pattern was never seen before, compare its first time with the last release; going\n   back to the previous version is the fastest safe step.\n3. Check that settings, files and packages of this environment match the release.\n4. Repeat the failing input in a test before releasing the correction.\n</runbook>\n<runbook id=\"crash-or-bad-release\" section=\"Log signs\">\nA program crashes or fails in its own code\n- Traceback (most recent call last), Unhandled exception, panic:, Segmentation fault\n- NullPointerException, KeyError, TypeError, undefined is not a function\n- exited with code 1, exited abnormally, Aborted, restarting, back-off restarting\n- module not found, missing environment variable, invalid configuration, no such file\n</runbook>\n<runbook id=\"bgl-application-io\" section=\"Log signs\">\nBlue Gene/L: job input and output through ciod fails\n- ciod: Error reading message prefix on CioStream socket to <*>\n- ciod: Error reading message prefix after <*> on CioStream socket to <*>\n- ciod: failed to read message prefix on control stream (CioStream socket to <*>\n- ciod: Error creating node map from file <*>\n- ciod: Error loading <*> invalid or missing program image, No such file or directory\n- ciod: LOGIN <*> failed: No such file or directory\n</runbook>",
+    "used": false
+   }
+  ],
+  "withheld": [],
+  "masked_values": 0,
+  "notes": [],
+  "markdown": "# Incident in BGL sample, critical severity\n\n- When: 2005-09-10 23:40:00 to 2005-09-10 23:47:00\n- Size: 2,560 error lines among 2,560 lines\n- Error lines by layer: application 2,560\n- Flagged because: 2560 FATAL lines; 2 error pattern(s) seen for the first time; 1 error pattern(s) far above their usual rate\n\n## What happened\n\nOn 2005-09-10 between 23:40 and 23:47 the ciod application logged 2560 fatal errors while trying to load program images, most reporting \u201cinvalid or missing program image, Permission denied\u201d and some reporting \u201cNo such file or directory\u201d.\n\n## Likely cause (medium confidence)\n\nMissing or unreadable program image files (or incorrect permissions on the files/directories) caused ciod to fail loading the requested binaries.\n\n## Next steps\n\n1. Check that the files referenced in the error messages (e.g., /bgl/apps/swl-prep/rky-swl/MPI-PERF/IMB/perf_tests/IMB-MPI1.*) exist on the filesystem and have read/execute permissions for the user running ciod.\n2. Verify that the filesystem containing those paths is correctly mounted and not in a read\u2011only or failed state.\n3. Review recent deployments or configuration changes that might have altered or removed the program images or changed their permissions.\n4. If files are missing or permissions are wrong, restore them from a known good backup or correct the permissions (e.g., chmod/chown).\n5. Restart the ciod service or the affected jobs and monitor the logs for recurrence of the loading errors.\n\n## Error patterns\n\n| lines | level | layer | why flagged | pattern |\n| ---: | --- | --- | --- | --- |\n| 2,048 | FATAL | application | new | `ciod: Error loading <PATH>: invalid or missing program image, Permission denied` |\n| 512 | FATAL | application | new and spike | `ciod: Error loading <*> invalid or missing program image, No such file or directory` |\n\n## Evidence\n\nThe checks the answer is based on. Values such as addresses and ids are masked.\n\n**E1 get_incident** (incident=1)\n\n    log: BGL sample\n    incident: 1\n    severity: critical\n    start: 2005-09-10 23:40:00\n    end: 2005-09-10 23:47:00\n    lines: [45, 2604]\n    n_errors: 2560\n    template: ciod: Error loading <PATH>: invalid or missing program image, Permission denied\n    n_lines: 2560\n    n_fatal: 2560\n    reasons: ['2560 FATAL lines', '2 error pattern(s) seen for the first time', '1 error pattern(s) far above their usual rate']\n    errors_by_layer: application=2560\n    error_patterns:\n    - pattern_id=7, template=ciod: Error loading <PATH>: invalid or missing program image, Permission denied, n_errors=2048, level=FATAL, layer=application, component=APP, new=True, first_seen=2005-09-10 23:40:52, spike=False\n    - pattern_id=8, template=ciod: Error loading <*> invalid or missing program image, No such file or directory, n_errors=512, level=FATAL, layer=application, component=APP, new=True, first_seen=2005-09-10 23:45:46, spike=True\n    n_error_patterns: 2\n    earlier_in_this_log: count=0\n\n**E2 past_incidents** (incident=1)\n\n    known:\n    - template=ciod: Error loading <PATH>: invalid or missing program image, Permission denied, seen_in_other_logs=2, last_seen=BGL.log, 2005-12-06 05:50:21\n    - template=ciod: Error loading <*> invalid or missing program image, No such file or directory, seen_in_other_logs=3, last_seen=BGL, 2005-06-03 16:17:40, unconfirmed_cause_suggested_before=Missing or unreadable program image files and job I/O directories caused ciod to fail loading programs (e.g., /home/yates//bandwidth.rts) and to reject LOGIN chdir operations, matching the \"missing program im...\n\n**E3 show_lines** (pattern_id=7, incident=1)\n\n    log lines:\n    line 45: 2005-09-10 23:40:52 FATAL APP: ciod: Error loading /bgl/apps/swl-prep/rky-swl/MPI-PERF/IMB/perf_tests/IMB-MPI1.22MB: invalid or missing program image, Permission denied (pattern 7, about 50% of its lines)\n    line 1069: 2005-09-10 23:43:25 FATAL APP: ciod: Error loading /bgl/apps/swl-prep/rky-swl/MPI-PERF/IMB/perf_tests/IMB-MPI1.14MB: invalid or missing program image, Permission denied (pattern 7, about 50% of its lines)\n\n**E4 show_lines** (pattern_id=8, incident=1)\n\n    log lines:\n    line 2093: 2005-09-10 23:45:46 FATAL APP: ciod: Error loading /bgl/apps/swl-prep/rky-swl/MPI-PERF/IMB/perf_tests/IMB-MPI1.5124KB: invalid or missing program image, No such file or directory (pattern 8, about 100% of its lines)\n\nWritten by groq:openai/gpt-oss-120b. A model can be wrong: check the evidence before acting on it.\n",
+  "recorded": "2026-12-26"
+ },
+ "bgl-sample/2": {
+  "incident": 2,
+  "question": null,
+  "report": {
+   "summary": "Between 13:50 and 14:16 on 2005-09-19, the system experienced a critical incident where 1712 ciod LOGIN chdir operations failed with 'No such file or directory', accompanied by 16 program image loading failures and a single hardware power module fault.",
+   "likely_cause": "The primary cause is missing or unreadable job I/O directories and program image files, as indicated by the specific 'No such file or directory' errors in ciod LOGIN and program loading operations. This matches the runbook for 'Blue Gene/L: job input and output through ciod fails' where job-specific file paths are missing. The concurrent hardware power fault (pattern 108) and prior kernel errors (ethernet link, power deactivation) suggest a potential underlying hardware instability that may have contributed to or coincided with the file system issues, but the direct application errors point to missing files.",
+   "confidence": "medium",
+   "evidence": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "E5",
+    "E6",
+    "E7"
+   ],
+   "next_steps": [
+    "Verify the existence and permissions of the job directories and program images referenced in the ciod errors (e.g., /home/yates/SWL_tests/... and /bgl/apps/SWL/.../winerr2).",
+    "Investigate the hardware power module fault (pattern 108) and prior kernel power deactivation events (pattern 106) to determine if hardware instability caused file system corruption or unavailability.",
+    "Check if the incident affected multiple I/O nodes or just one to distinguish between a shared network/control issue and a local file system problem.",
+    "Review the job submission parameters to ensure correct paths were specified for the MPI-VAL tests.",
+    "Resubmit the job after correcting file paths or restoring missing files, and monitor for recurrence."
+   ]
+  },
+  "model": "groq:qwen/qwen3.8-27b",
+  "problem_id": "88b0967cacf4",
+  "seconds": 7.45,
+  "runbooks": [
+   "bgl-application-io",
+   "access-denied"
+  ],
+  "checks": [
+   {
+    "id": "E1",
+    "check": "get_incident",
+    "args": {
+     "incident": 2
+    },
+    "why": "what happened, and why it was flagged",
+    "by": "start",
+    "ok": true,
+    "text": "log: BGL sample\nincident: 2\nseverity: critical\nstart: 2005-09-19 13:50:00\nend: 2005-09-19 14:16:00\nlines: [26233, 27962]\nn_errors: 1729\ntemplate: ciod: LOGIN chdir(<PATH>) failed: No such file or directory\nn_lines: 1730\nn_fatal: 1728\nreasons: ['1728 FATAL lines', '1 error pattern(s) seen for the first time', '1 error pattern(s) far above their usual rate']\nerrors_by_layer: application=1728, hardware=1\nerror_patterns:\n- pattern_id=103, template=ciod: LOGIN chdir(<PATH>) failed: No such file or directory, n_errors=1712, level=FATAL, layer=application, component=APP, new=False, spike=True\n- pattern_id=108, template=power module status fault detected on node card. status registers are: <NUM>/<NUM>/<NUM>/<NUM>, n_errors=1, level=ERROR, layer=hardware, component=MONITOR, new=True, first_seen=2005-09-19 14:15:20, spike=False\n- pattern_id=8, template=ciod: Error loading <*> invalid or missing program image, No such file or directory, n_errors=16, level=FATAL, layer=application, component=APP, new=False, spike=False\nn_error_patterns: 3\nearlier_in_this_log: count=3, last=2005-09-19 09:30:00",
+    "used": true
+   },
+   {
+    "id": "E2",
+    "check": "past_incidents",
+    "args": {
+     "incident": 2
+    },
+    "why": "whether this problem is known from other logs",
+    "by": "start",
+    "ok": true,
+    "text": "known:\n- template=ciod: LOGIN <*> failed: No such file or directory, seen_in_other_logs=3, last_seen=BGL, 2005-06-04 00:24:31\n- template=ciod: Error loading <*> invalid or missing program image, No such file or directory, seen_in_other_logs=3, last_seen=BGL, 2005-06-03 16:17:40, unconfirmed_cause_suggested_before=Missing or unreadable program image files and job I/O directories caused ciod to fail loading programs (e.g., /home/yates//bandwidth.rts) and to reject LOGIN chdir operations, matching the \"missing program im...",
+    "used": true
+   },
+   {
+    "id": "E3",
+    "check": "pattern_history",
+    "args": {
+     "pattern_id": 103
+    },
+    "why": "see when the LOGIN chdir failure spikes and if it correlates with other events",
+    "by": "model",
+    "ok": true,
+    "text": "pattern_id: 103\ntemplate: ciod: LOGIN chdir(<PATH>) failed: No such file or directory\nn_lines: 3312\nn_errors: 3312\nlevel: FATAL\nfirst_ts: 2005-09-18 14:29:51\nlast_ts: 2005-09-19 20:16:36\nwindows_with_it: 29\nwindows_in_log: 712\nbusiest_windows:\n- start=2005-09-18 14:30:00, n_lines=179\n- start=2005-09-18 22:40:00, n_lines=256\n- start=2005-09-19 09:31:00, n_lines=541\n- start=2005-09-19 09:32:00, n_lines=393\n- start=2005-09-19 13:52:00, n_lines=144\n- start=2005-09-19 13:55:00, n_lines=144\n- start=2005-09-19 13:59:00, n_lines=136\n- start=2005-09-19 14:01:00, n_lines=120",
+    "used": true
+   },
+   {
+    "id": "E4",
+    "check": "compare_before_after",
+    "args": {
+     "incident": 2,
+     "at": "2005-09-19 13:50:00",
+     "minutes": 30
+    },
+    "why": "identify error patterns that appeared, vanished, or increased frequency around the incident start",
+    "by": "model",
+    "ok": true,
+    "text": "before_minutes: 30\nafter_minutes: 30\nspike_ratio: 3.0\nmin_count: 10\nlines_before: 14\nlines_after: 1732\nerror_share_before: 0.285714\nerror_share_after: 0.998268\nchanges:\n- pattern_id=103, template=ciod: LOGIN chdir(<PATH>) failed: No such file or directory, change=new, is_error=True, n_before=0, n_after=1712, seen_earlier=True\n- pattern_id=8, template=ciod: Error loading <*> invalid or missing program image, No such file or directory, change=new, is_error=True, n_before=0, n_after=16, seen_earlier=True\n- pattern_id=108, template=power module status fault detected on node card. status registers are: <NUM>/<NUM>/<NUM>/<NUM>, change=new, is_error=True, n_before=0, n_after=1, seen_earlier=False\n- pattern_id=107, template=Target=<URL> Message=Invalid JtagId = ffffffff, change=vanished, is_error=True, n_before=4, n_after=0, share_ratio=0.0, seen_earlier=False\nhidden_non_error_changes: 8\ncompared_at: 2005-09-19 13:50:00",
+    "used": true
+   },
+   {
+    "id": "E5",
+    "check": "lines_before",
+    "args": {
+     "incident": 2,
+     "at": "2005-09-19 13:50:00"
+    },
+    "why": "expose the last different log lines preceding the first fatal error to spot a trigger",
+    "by": "model",
+    "ok": true,
+    "text": "first error line: line 26234: 2005-09-19 13:50:08 FATAL APP: ciod: LOGIN chdir(/home/yates/SWL_tests/BGL64k_SWL_tests_develop/MPI-VAL/MPITs_v050902/rundir) failed: No such file or directory (patter...\nlog lines:\nline 26135: 2005-09-19 12:57:50 FATAL KERNEL: no ethernet link (pattern 105)\nline 26151: 2005-09-19 13:03:31 FATAL KERNEL: Power deactivated: R73-M0-NA (pattern 106, the last of 16 like it)\nline 26188: 2005-09-19 13:10:29 INFO KERNEL: critical input interrupt (unit=0x0b bit=0x03): warning for torus x- wire (pattern 77, the last of 2 like it)\nline 26189: 2005-09-19 13:10:29 INFO KERNEL: suppressing further interrupts of same type (pattern 76, the last of 2 like it)\nline 26219: 2005-09-19 13:21:30 INFO KERNEL: 2 ddr errors(s) detected and corrected on rank 0, symbol 20, bit 6 (pattern 2, the last of 17 like it)\nline 26220: 2005-09-19 13:21:30 INFO KERNEL: 1 tree receiver 2 in re-synch state event(s) (dcr 0x019a) detected (pattern 5, the last of 6 like it)\nline 26222: 2005-09-19 13:21:30 INFO KERNEL: CE sym 20, at 0x0a508740, mask 0x02 (pattern 4, the last of 44 like it)\nline 26223: 2005-09-19 13:21:30 INFO KERNEL: total of 2 ddr error(s) detected and corrected (pattern 6, the last of 16 like it)\nline 26227: 2005-09-19 13:26:10 FATAL KERNEL: Target=ido://FF:F2:9F:16:D3:22:00:0D:60:E9:2C:DD/JTAG/0 Message=Invalid JtagId = ffffffff (pattern 107, the last of 4 like it)\nline 26230: 2005-09-19 13:39:01 INFO KERNEL: ciod: generated 2 core files for program /bgl/apps/SWL/functional/mpich2-1.0.1/test/mpi/errhan/winerr2 (pattern 101, the last of 3 like it)\nline 26232: 2005-09-19 13:49:54 INFO KERNEL: 1 L3 EDRAM error(s) (dcr 0x0157) detected and corrected (pattern 1, the last of 2 like it)\nline 26233: 2005-09-19 13:50:03 INFO KERNEL: 1 torus receiver x+ input pipe error(s) (dcr 0x02ec) detected and corrected (pattern 3, the last of 4 like it)",
+    "used": true
+   },
+   {
+    "id": "E6",
+    "check": "show_lines",
+    "args": {
+     "pattern_id": 108,
+     "incident": 2
+    },
+    "why": "view the exact power module fault lines to assess if the hardware issue preceded the ciod failures",
+    "by": "model",
+    "ok": true,
+    "text": "log lines:\nline 27962: 2005-09-19 14:15:20 ERROR MONITOR: power module status fault detected on node card. status registers are: 0/0/1/1 (pattern 108, about 100% of its lines)",
+    "used": true
+   },
+   {
+    "id": "E7",
+    "check": "search_runbooks",
+    "args": {
+     "query": "ciod login chdir failed"
+    },
+    "why": "retrieve remediation guidance for the missing directory error that dominates the incident",
+    "by": "model",
+    "ok": true,
+    "text": "<runbook id=\"bgl-application-io\" section=\"Log signs\">\nBlue Gene/L: job input and output through ciod fails\n- ciod: Error reading message prefix on CioStream socket to <*>\n- ciod: Error reading message prefix after <*> on CioStream socket to <*>\n- ciod: failed to read message prefix on control stream (CioStream socket to <*>\n- ciod: Error creating node map from file <*>\n- ciod: Error loading <*> invalid or missing program image, No such file or directory\n- ciod: LOGIN <*> failed: No such file or directory\n</runbook>\n<runbook id=\"bgl-application-io\" section=\"Next steps\">\nBlue Gene/L: job input and output through ciod fails\n1. See whether many I/O nodes report it at once (shared network or control side) or only one.\n2. Read the lines just before the first one for a control-side or network failure.\n3. For image, login or node map errors, check the path and rights in the job and resubmit.\n</runbook>\n<runbook id=\"bgl-application-io\" section=\"What it means\">\nBlue Gene/L: job input and output through ciod fails\nciod is the daemon on the I/O nodes that starts programs and carries their input and output.\nA failed message prefix on a CioStream socket means the connection between ciod and the\ncontrol side was cut while a job was using it. Errors about a program image, a login folder\nor a node map mean that the job itself names a file that is missing or not readable.\n</runbook>\n<runbook id=\"access-denied\" section=\"Next steps\">\nLogins or permissions are rejected\n1. Decide which case it is: one program failing always, or many names failing in turn.\n2. For a program, check the age of its secret and who last changed the rights it needs.\n3. For guessing, block the addresses, and check whether any login succeeded after failures.\n4. Check the expiry date of certificates and the clock of both machines.\n</runbook>",
+    "used": true
+   }
+  ],
+  "withheld": [],
+  "masked_values": 0,
+  "notes": [
+   "models that did not answer: groq:openai/gpt-oss-120b: skipped, 11271/8000 tokens this minute"
+  ],
+  "markdown": "# Incident in BGL sample, critical severity\n\n- When: 2005-09-19 13:50:00 to 2005-09-19 14:16:00\n- Size: 1,729 error lines among 1,730 lines\n- Error lines by layer: application 1,728, hardware 1\n- Flagged because: 1728 FATAL lines; 1 error pattern(s) seen for the first time; 1 error pattern(s) far above their usual rate\n\n## What happened\n\nBetween 13:50 and 14:16 on 2005-09-19, the system experienced a critical incident where 1712 ciod LOGIN chdir operations failed with 'No such file or directory', accompanied by 16 program image loading failures and a single hardware power module fault.\n\n## Likely cause (medium confidence)\n\nThe primary cause is missing or unreadable job I/O directories and program image files, as indicated by the specific 'No such file or directory' errors in ciod LOGIN and program loading operations. This matches the runbook for 'Blue Gene/L: job input and output through ciod fails' where job-specific file paths are missing. The concurrent hardware power fault (pattern 108) and prior kernel errors (ethernet link, power deactivation) suggest a potential underlying hardware instability that may have contributed to or coincided with the file system issues, but the direct application errors point to missing files.\n\n## Next steps\n\n1. Verify the existence and permissions of the job directories and program images referenced in the ciod errors (e.g., /home/yates/SWL_tests/... and /bgl/apps/SWL/.../winerr2).\n2. Investigate the hardware power module fault (pattern 108) and prior kernel power deactivation events (pattern 106) to determine if hardware instability caused file system corruption or unavailability.\n3. Check if the incident affected multiple I/O nodes or just one to distinguish between a shared network/control issue and a local file system problem.\n4. Review the job submission parameters to ensure correct paths were specified for the MPI-VAL tests.\n5. Resubmit the job after correcting file paths or restoring missing files, and monitor for recurrence.\n\n## Error patterns\n\n| lines | level | layer | why flagged | pattern |\n| ---: | --- | --- | --- | --- |\n| 1,712 | FATAL | application | spike | `ciod: LOGIN chdir(<PATH>) failed: No such file or directory` |\n| 1 | ERROR | hardware | new | `power module status fault detected on node card. status registers are: <NUM>/<NUM>/<NUM>/<NUM>` |\n| 16 | FATAL | application | - | `ciod: Error loading <*> invalid or missing program image, No such file or directory` |\n\n## Evidence\n\nThe checks the answer is based on. Values such as addresses and ids are masked.\n\n**E1 get_incident** (incident=2)\n\n    log: BGL sample\n    incident: 2\n    severity: critical\n    start: 2005-09-19 13:50:00\n    end: 2005-09-19 14:16:00\n    lines: [26233, 27962]\n    n_errors: 1729\n    template: ciod: LOGIN chdir(<PATH>) failed: No such file or directory\n    n_lines: 1730\n    n_fatal: 1728\n    reasons: ['1728 FATAL lines', '1 error pattern(s) seen for the first time', '1 error pattern(s) far above their usual rate']\n    errors_by_layer: application=1728, hardware=1\n    error_patterns:\n    - pattern_id=103, template=ciod: LOGIN chdir(<PATH>) failed: No such file or directory, n_errors=1712, level=FATAL, layer=application, component=APP, new=False, spike=True\n    - pattern_id=108, template=power module status fault detected on node card. status registers are: <NUM>/<NUM>/<NUM>/<NUM>, n_errors=1, level=ERROR, layer=hardware, component=MONITOR, new=True, first_seen=2005-09-19 14:15:20, spike=False\n    - pattern_id=8, template=ciod: Error loading <*> invalid or missing program image, No such file or directory, n_errors=16, level=FATAL, layer=application, component=APP, new=False, spike=False\n    n_error_patterns: 3\n    earlier_in_this_log: count=3, last=2005-09-19 09:30:00\n\n**E2 past_incidents** (incident=2)\n\n    known:\n    - template=ciod: LOGIN <*> failed: No such file or directory, seen_in_other_logs=3, last_seen=BGL, 2005-06-04 00:24:31\n    - template=ciod: Error loading <*> invalid or missing program image, No such file or directory, seen_in_other_logs=3, last_seen=BGL, 2005-06-03 16:17:40, unconfirmed_cause_suggested_before=Missing or unreadable program image files and job I/O directories caused ciod to fail loading programs (e.g., /home/yates//bandwidth.rts) and to reject LOGIN chdir operations, matching the \"missing program im...\n\n**E3 pattern_history** (pattern_id=103)\n\n    pattern_id: 103\n    template: ciod: LOGIN chdir(<PATH>) failed: No such file or directory\n    n_lines: 3312\n    n_errors: 3312\n    level: FATAL\n    first_ts: 2005-09-18 14:29:51\n    last_ts: 2005-09-19 20:16:36\n    windows_with_it: 29\n    windows_in_log: 712\n    busiest_windows:\n    - start=2005-09-18 14:30:00, n_lines=179\n    - start=2005-09-18 22:40:00, n_lines=256\n    - start=2005-09-19 09:31:00, n_lines=541\n    - start=2005-09-19 09:32:00, n_lines=393\n    - start=2005-09-19 13:52:00, n_lines=144\n    - start=2005-09-19 13:55:00, n_lines=144\n    - start=2005-09-19 13:59:00, n_lines=136\n    - start=2005-09-19 14:01:00, n_lines=120\n\n**E4 compare_before_after** (incident=2, at=2005-09-19 13:50:00, minutes=30)\n\n    before_minutes: 30\n    after_minutes: 30\n    spike_ratio: 3.0\n    min_count: 10\n    lines_before: 14\n    lines_after: 1732\n    error_share_before: 0.285714\n    error_share_after: 0.998268\n    changes:\n    - pattern_id=103, template=ciod: LOGIN chdir(<PATH>) failed: No such file or directory, change=new, is_error=True, n_before=0, n_after=1712, seen_earlier=True\n    - pattern_id=8, template=ciod: Error loading <*> invalid or missing program image, No such file or directory, change=new, is_error=True, n_before=0, n_after=16, seen_earlier=True\n    - pattern_id=108, template=power module status fault detected on node card. status registers are: <NUM>/<NUM>/<NUM>/<NUM>, change=new, is_error=True, n_before=0, n_after=1, seen_earlier=False\n    - pattern_id=107, template=Target=<URL> Message=Invalid JtagId = ffffffff, change=vanished, is_error=True, n_before=4, n_after=0, share_ratio=0.0, seen_earlier=False\n    hidden_non_error_changes: 8\n    compared_at: 2005-09-19 13:50:00\n\n**E5 lines_before** (incident=2, at=2005-09-19 13:50:00)\n\n    first error line: line 26234: 2005-09-19 13:50:08 FATAL APP: ciod: LOGIN chdir(/home/yates/SWL_tests/BGL64k_SWL_tests_develop/MPI-VAL/MPITs_v050902/rundir) failed: No such file or directory (patter...\n    log lines:\n    line 26135: 2005-09-19 12:57:50 FATAL KERNEL: no ethernet link (pattern 105)\n    line 26151: 2005-09-19 13:03:31 FATAL KERNEL: Power deactivated: R73-M0-NA (pattern 106, the last of 16 like it)\n    line 26188: 2005-09-19 13:10:29 INFO KERNEL: critical input interrupt (unit=0x0b bit=0x03): warning for torus x- wire (pattern 77, the last of 2 like it)\n    line 26189: 2005-09-19 13:10:29 INFO KERNEL: suppressing further interrupts of same type (pattern 76, the last of 2 like it)\n    line 26219: 2005-09-19 13:21:30 INFO KERNEL: 2 ddr errors(s) detected and corrected on rank 0, symbol 20, bit 6 (pattern 2, the last of 17 like it)\n    line 26220: 2005-09-19 13:21:30 INFO KERNEL: 1 tree receiver 2 in re-synch state event(s) (dcr 0x019a) detected (pattern 5, the last of 6 like it)\n    line 26222: 2005-09-19 13:21:30 INFO KERNEL: CE sym 20, at 0x0a508740, mask 0x02 (pattern 4, the last of 44 like it)\n    line 26223: 2005-09-19 13:21:30 INFO KERNEL: total of 2 ddr error(s) detected and corrected (pattern 6, the last of 16 like it)\n    line 26227: 2005-09-19 13:26:10 FATAL KERNEL: Target=ido://FF:F2:9F:16:D3:22:00:0D:60:E9:2C:DD/JTAG/0 Message=Invalid JtagId = ffffffff (pattern 107, the last of 4 like it)\n    line 26230: 2005-09-19 13:39:01 INFO KERNEL: ciod: generated 2 core files for program /bgl/apps/SWL/functional/mpich2-1.0.1/test/mpi/errhan/winerr2 (pattern 101, the last of 3 like it)\n    line 26232: 2005-09-19 13:49:54 INFO KERNEL: 1 L3 EDRAM error(s) (dcr 0x0157) detected and corrected (pattern 1, the last of 2 like it)\n    line 26233: 2005-09-19 13:50:03 INFO KERNEL: 1 torus receiver x+ input pipe error(s) (dcr 0x02ec) detected and corrected (pattern 3, the last of 4 like it)\n\n**E6 show_lines** (pattern_id=108, incident=2)\n\n    log lines:\n    line 27962: 2005-09-19 14:15:20 ERROR MONITOR: power module status fault detected on node card. status registers are: 0/0/1/1 (pattern 108, about 100% of its lines)\n\n**E7 search_runbooks** (query=ciod login chdir failed)\n\n    <runbook id=\"bgl-application-io\" section=\"Log signs\">\n    Blue Gene/L: job input and output through ciod fails\n    - ciod: Error reading message prefix on CioStream socket to <*>\n    - ciod: Error reading message prefix after <*> on CioStream socket to <*>\n    - ciod: failed to read message prefix on control stream (CioStream socket to <*>\n    - ciod: Error creating node map from file <*>\n    - ciod: Error loading <*> invalid or missing program image, No such file or directory\n    - ciod: LOGIN <*> failed: No such file or directory\n    </runbook>\n    <runbook id=\"bgl-application-io\" section=\"Next steps\">\n    Blue Gene/L: job input and output through ciod fails\n    1. See whether many I/O nodes report it at once (shared network or control side) or only one.\n    2. Read the lines just before the first one for a control-side or network failure.\n    3. For image, login or node map errors, check the path and rights in the job and resubmit.\n    </runbook>\n    <runbook id=\"bgl-application-io\" section=\"What it means\">\n    Blue Gene/L: job input and output through ciod fails\n    ciod is the daemon on the I/O nodes that starts programs and carries their input and output.\n    A failed message prefix on a CioStream socket means the connection between ciod and the\n    control side was cut while a job was using it. Errors about a program image, a login folder\n    or a node map mean that the job itself names a file that is missing or not readable.\n    </runbook>\n    <runbook id=\"access-denied\" section=\"Next steps\">\n    Logins or permissions are rejected\n    1. Decide which case it is: one program failing always, or many names failing in turn.\n    2. For a program, check the age of its secret and who last changed the rights it needs.\n    3. For guessing, block the addresses, and check whether any login succeeded after failures.\n    4. Check the expiry date of certificates and the clock of both machines.\n    </runbook>\n\nWritten by groq:qwen/qwen3.8-27b. A model can be wrong: check the evidence before acting on it.\n",
+  "recorded": "2026-12-26"
+ },
+ "bgl-sample/3": {
+  "incident": 3,
+  "question": null,
+  "report": {
+   "summary": "On 2005-09-13 at 04:23:09, a fatal machine check interrupt occurred in the kernel, causing widespread application socket disconnections (CioStream link severed).",
+   "likely_cause": "A hardware fault triggered a machine check interrupt in the kernel (line 7967), causing subsequent application-level socket disconnections.",
+   "confidence": "high",
+   "evidence": [
+    "E1",
+    "E3",
+    "E4",
+    "E6"
+   ],
+   "next_steps": [
+    "Check whether a service action was planned at that time.",
+    "Group the log lines by location to determine if the fault is on a specific card, rack, or power supply.",
+    "Take the affected part out of service, move its jobs away, and run diagnostics.",
+    "Replace the part if the fault returns after a restart."
+   ]
+  },
+  "model": "gemini:gemini-3.6-flash",
+  "problem_id": "fb57aa622d2e",
+  "seconds": 49.09,
+  "runbooks": [
+   "bgl-hardware-fault",
+   "bgl-kernel-interrupt"
+  ],
+  "checks": [
+   {
+    "id": "E1",
+    "check": "get_incident",
+    "args": {
+     "incident": 3
+    },
+    "why": "what happened, and why it was flagged",
+    "by": "start",
+    "ok": true,
+    "text": "log: BGL sample\nincident: 3\nseverity: critical\nstart: 2005-09-13 04:23:00\nend: 2005-09-13 04:26:00\nlines: [7967, 9025]\nn_errors: 1059\ntemplate: ciod: Error reading message prefix after <*> on CioStream socket to <IP>:<NUM>: Link has been severed\nn_lines: 1059\nn_fatal: 1059\nreasons: ['1059 FATAL lines', '2 error pattern(s) seen for the first time', '1 error pattern(s) far above their usual rate', 'line volume or mix of patterns unlike the rest of the log']\nerrors_by_layer: application=1013, system=46\nerror_patterns:\n- pattern_id=12, template=ciod: Error reading message prefix after <*> on CioStream socket to <IP>:<NUM>: Link has been severed, n_errors=1013, level=FATAL, layer=application, component=APP, new=False, spike=True\n- pattern_id=82, template=<NUM>:00000bb8 <NUM>:00000bb8 <NUM>:002b09b0 <NUM>:094c4df0, n_errors=1, level=FATAL, layer=system, component=KERNEL, new=True, first_seen=2005-09-13 04:25:44, spike=False\n- pattern_id=83, template=<NUM>:1feaa680 <NUM>:1feaa748 <NUM>:094c4de8 <NUM>:0022a210, n_errors=1, level=FATAL, layer=system, component=KERNEL, new=True, first_seen=2005-09-13 04:25:44, spike=False\n- pattern_id=43, template=<NUM>:<NUM> <NUM>:<NUM> <*> <*>, n_errors=3, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n- pattern_id=28, template=machine check <*>, n_errors=2, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n- pattern_id=29, template=floating pt ex mode <NUM> <*>, n_errors=2, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n- pattern_id=38, template=guaranteed <*> cache block <*>, n_errors=2, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n- pattern_id=40, template=icache prefetch <*>, n_errors=2, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n- pattern_id=10, template=instruction address: <HEX>, n_errors=1, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n(5 more lines left out)",
+    "used": true
+   },
+   {
+    "id": "E2",
+    "check": "past_incidents",
+    "args": {
+     "incident": 3
+    },
+    "why": "whether this problem is known from other logs",
+    "by": "start",
+    "ok": true,
+    "text": "known:\n- template=ciod: Error reading message prefix after <*> on CioStream socket to <IP>:<NUM>: Link has been severed, seen_in_other_logs=1, last_seen=BGL.log, 2005-12-03 07:01:14\n- template=machine check enable..............0, seen_in_other_logs=3, last_seen=BGL, 2005-06-05 01:54:59\n- template=floating pt ex mode <NUM> enable......0, seen_in_other_logs=3, last_seen=BGL, 2005-06-05 01:55:02\n- template=guaranteed <*> cache block <*>, seen_in_other_logs=3, last_seen=BGL, 2005-06-05 01:55:04\n- template=icache prefetch <*>, seen_in_other_logs=3, last_seen=BGL, 2005-06-05 01:55:04",
+    "used": false
+   },
+   {
+    "id": "E3",
+    "check": "show_lines",
+    "args": {
+     "pattern_id": 12,
+     "incident": 3
+    },
+    "why": "inspect error details",
+    "by": "model",
+    "ok": true,
+    "text": "log lines:\nline 7968: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56619: Link has been severed (pattern 12, under 1% of its lines)\nline 7969: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56620: Link has been severed (pattern 12, under 1% of its lines)\nline 7970: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56613: Link has been severed (pattern 12, under 1% of its lines)\nline 7971: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56614: Link has been severed (pattern 12, under 1% of its lines)\nline 7972: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56873: Link has been severed (pattern 12, under 1% of its lines)",
+    "used": true
+   },
+   {
+    "id": "E4",
+    "check": "lines_before",
+    "args": {
+     "incident": 3
+    },
+    "why": "see context before incident",
+    "by": "model",
+    "ok": true,
+    "text": "first error line: line 7967: 2005-09-13 04:23:09 FATAL KERNEL: machine check interrupt (pattern 28)\nlog lines:\nline 7956: 2005-09-13 04:21:31 INFO KERNEL: 1 ddr errors(s) detected and corrected on rank 0, symbol 15, bit 6 (pattern 2, the last of 21 like it)\nline 7957: 2005-09-13 04:21:32 INFO KERNEL: 1 torus receiver z- input pipe error(s) (dcr 0x02f1) detected and corrected (pattern 3, the last of 15 like it)\nline 7958: 2005-09-13 04:21:32 INFO KERNEL: 1 torus sender x+ retransmission error(s) (dcr 0x02f4) detected and corrected (pattern 53, the last of 2 like it)\nline 7962: 2005-09-13 04:21:32 INFO KERNEL: CE sym 15, at 0x0397ece0, mask 0x02 (pattern 4, the last of 200 like it)\nline 7964: 2005-09-13 04:21:33 INFO KERNEL: 1 tree receiver 2 in re-synch state event(s) (dcr 0x019a) detected (pattern 5, the last of 6 like it)\nline 7966: 2005-09-13 04:21:33 INFO KERNEL: total of 1 ddr error(s) detected and corrected (pattern 6, the last of 56 like it)",
+    "used": true
+   },
+   {
+    "id": "E5",
+    "check": "pattern_history",
+    "args": {
+     "pattern_id": 12
+    },
+    "why": "see pattern frequency over time",
+    "by": "model",
+    "ok": true,
+    "text": "pattern_id: 12\ntemplate: ciod: Error reading message prefix after <*> on CioStream socket to <IP>:<NUM>: Link has been severed\nn_lines: 3761\nn_errors: 3761\nlevel: FATAL\nfirst_ts: 2005-09-11 03:22:27\nlast_ts: 2005-09-20 04:17:16\nwindows_with_it: 18\nwindows_in_log: 712\nbusiest_windows:\n- start=2005-09-11 03:22:00, n_lines=211\n- start=2005-09-11 15:13:00, n_lines=224\n- start=2005-09-11 15:14:00, n_lines=472\n- start=2005-09-12 05:41:00, n_lines=478\n- start=2005-09-12 08:32:00, n_lines=564\n- start=2005-09-13 04:23:00, n_lines=438\n- start=2005-09-13 04:24:00, n_lines=549\n- start=2005-09-15 08:28:00, n_lines=315",
+    "used": false
+   },
+   {
+    "id": "E6",
+    "check": "search_runbooks",
+    "args": {
+     "query": "machine check interrupt ddr errors corrected"
+    },
+    "why": "The first error is a kernel machine check interrupt following corrected DDR and torus errors, suggesting hardware failure. Runbooks can confirm if this is a known hardware issue or if specific actions",
+    "by": "model",
+    "ok": true,
+    "text": "<runbook id=\"bgl-hardware-fault\" section=\"Log signs\">\nBlue Gene/L: hardware fault on a node, link or power supply\n- machine check interrupt, machine check: i-fetch, DDR machine check register\n- parity error in <*>, L2 dcache unit <*> parity error\n- Power Good signal deactivated: <*> A service action may be required.\n- Power deactivated: <*>, power module <*> is not accessible\n- Link PGOOD error latched on link card, Temperature Over Limit on link card\n- rts tree/torus link training failed, Error receiving packet on tree network\n- Can not get assembly information for node card\n- problem communicating with service card, idoproxy communication failure: socket closed\n</runbook>\n<runbook id=\"bgl-hardware-fault\" section=\"Next steps\">\nBlue Gene/L: hardware fault on a node, link or power supply\n1. Check whether a service action was planned at that time.\n2. Group the lines by location: one card points to that part, a whole rack to power or cooling.\n3. Take the part out of service, move its jobs away and run the diagnostics.\n4. Replace the part if the fault returns after a restart.\n</runbook>\n<runbook id=\"bgl-kernel-interrupt\" section=\"Log signs\">\nBlue Gene/L: compute kernel stops on a memory or program interrupt\n- data TLB error interrupt\n- data storage interrupt\n- program interrupt: <*>\n- instruction address: <*> and data address: <*>\n- rts: kernel terminated for reason <*>\n- rts panic! - stopping execution\n- machine state register, exception syndrome register, floating point register dumps\n</runbook>\n<runbook id=\"bgl-hardware-fault\" section=\"What it means\">\nBlue Gene/L: hardware fault on a node, link or power supply\nThe machine reports a fault of its own: a memory or cache error that could not be corrected,\na lost power supply, a link between nodes that does not come up, or a card that the control\nsystem cannot reach. Lines at INFO that say an error was \"detected and corrected\" are not\nthis problem.\n</runbook>",
+    "used": true
+   }
+  ],
+  "withheld": [],
+  "masked_values": 0,
+  "notes": [
+   "models that did not answer: groq:openai/gpt-oss-120b: skipped, 11238/8000 tokens this minute; groq:qwen/qwen3.8-27b: skipped, 11046/8000 tokens this minute; groq:openai/gpt-oss-20b: skipped, 11176/8000 tokens this minute; gemini:gemini-3.8-flash: gemini:gemini-3.8-flash: HTTP 503: [{\n  \"error\": {\n    \"code\": 503,\n    \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\",\n    \"status\": \"UNAVAILABLE\"\n  }\n}\n]"
+  ],
+  "markdown": "# Incident in BGL sample, critical severity\n\n- When: 2005-09-13 04:23:00 to 2005-09-13 04:26:00\n- Size: 1,059 error lines among 1,059 lines\n- Error lines by layer: application 1,013, system 46\n- Flagged because: 1059 FATAL lines; 2 error pattern(s) seen for the first time; 1 error pattern(s) far above their usual rate; line volume or mix of patterns unlike the rest of the log\n\n## What happened\n\nOn 2005-09-13 at 04:23:09, a fatal machine check interrupt occurred in the kernel, causing widespread application socket disconnections (CioStream link severed).\n\n## Likely cause (high confidence)\n\nA hardware fault triggered a machine check interrupt in the kernel (line 7967), causing subsequent application-level socket disconnections.\n\n## Next steps\n\n1. Check whether a service action was planned at that time.\n2. Group the log lines by location to determine if the fault is on a specific card, rack, or power supply.\n3. Take the affected part out of service, move its jobs away, and run diagnostics.\n4. Replace the part if the fault returns after a restart.\n\n## Error patterns\n\n| lines | level | layer | why flagged | pattern |\n| ---: | --- | --- | --- | --- |\n| 1,013 | FATAL | application | spike | `ciod: Error reading message prefix after <*> on CioStream socket to <IP>:<NUM>: Link has been severed` |\n| 1 | FATAL | system | new | `<NUM>:00000bb8 <NUM>:00000bb8 <NUM>:002b09b0 <NUM>:094c4df0` |\n| 1 | FATAL | system | new | `<NUM>:1feaa680 <NUM>:1feaa748 <NUM>:094c4de8 <NUM>:0022a210` |\n| 3 | FATAL | system | - | `<NUM>:<NUM> <NUM>:<NUM> <*> <*>` |\n| 2 | FATAL | system | - | `machine check <*>` |\n| 2 | FATAL | system | - | `floating pt ex mode <NUM> <*>` |\n| 2 | FATAL | system | - | `guaranteed <*> cache block <*>` |\n| 2 | FATAL | system | - | `icache prefetch <*>` |\n| 1 | FATAL | system | - | `instruction address: <HEX>` |\n| 1 | FATAL | system | - | `machine check status register: <HEX>` |\n| 1 | FATAL | system | - | `summary...........................1` |\n| 1 | FATAL | system | - | `instruction plb error.............0` |\n\n## Evidence\n\nThe checks the answer is based on. Values such as addresses and ids are masked.\n\n**E1 get_incident** (incident=3)\n\n    log: BGL sample\n    incident: 3\n    severity: critical\n    start: 2005-09-13 04:23:00\n    end: 2005-09-13 04:26:00\n    lines: [7967, 9025]\n    n_errors: 1059\n    template: ciod: Error reading message prefix after <*> on CioStream socket to <IP>:<NUM>: Link has been severed\n    n_lines: 1059\n    n_fatal: 1059\n    reasons: ['1059 FATAL lines', '2 error pattern(s) seen for the first time', '1 error pattern(s) far above their usual rate', 'line volume or mix of patterns unlike the rest of the log']\n    errors_by_layer: application=1013, system=46\n    error_patterns:\n    - pattern_id=12, template=ciod: Error reading message prefix after <*> on CioStream socket to <IP>:<NUM>: Link has been severed, n_errors=1013, level=FATAL, layer=application, component=APP, new=False, spike=True\n    - pattern_id=82, template=<NUM>:00000bb8 <NUM>:00000bb8 <NUM>:002b09b0 <NUM>:094c4df0, n_errors=1, level=FATAL, layer=system, component=KERNEL, new=True, first_seen=2005-09-13 04:25:44, spike=False\n    - pattern_id=83, template=<NUM>:1feaa680 <NUM>:1feaa748 <NUM>:094c4de8 <NUM>:0022a210, n_errors=1, level=FATAL, layer=system, component=KERNEL, new=True, first_seen=2005-09-13 04:25:44, spike=False\n    - pattern_id=43, template=<NUM>:<NUM> <NUM>:<NUM> <*> <*>, n_errors=3, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n    - pattern_id=28, template=machine check <*>, n_errors=2, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n    - pattern_id=29, template=floating pt ex mode <NUM> <*>, n_errors=2, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n    - pattern_id=38, template=guaranteed <*> cache block <*>, n_errors=2, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n    - pattern_id=40, template=icache prefetch <*>, n_errors=2, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n    - pattern_id=10, template=instruction address: <HEX>, n_errors=1, level=FATAL, layer=system, component=KERNEL, new=False, spike=False\n    (5 more lines left out)\n\n**E3 show_lines** (pattern_id=12, incident=3)\n\n    log lines:\n    line 7968: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56619: Link has been severed (pattern 12, under 1% of its lines)\n    line 7969: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56620: Link has been severed (pattern 12, under 1% of its lines)\n    line 7970: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56613: Link has been severed (pattern 12, under 1% of its lines)\n    line 7971: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56614: Link has been severed (pattern 12, under 1% of its lines)\n    line 7972: 2005-09-13 04:23:16 FATAL APP: ciod: Error reading message prefix after LOAD_MESSAGE on CioStream socket to <IP>:56873: Link has been severed (pattern 12, under 1% of its lines)\n\n**E4 lines_before** (incident=3)\n\n    first error line: line 7967: 2005-09-13 04:23:09 FATAL KERNEL: machine check interrupt (pattern 28)\n    log lines:\n    line 7956: 2005-09-13 04:21:31 INFO KERNEL: 1 ddr errors(s) detected and corrected on rank 0, symbol 15, bit 6 (pattern 2, the last of 21 like it)\n    line 7957: 2005-09-13 04:21:32 INFO KERNEL: 1 torus receiver z- input pipe error(s) (dcr 0x02f1) detected and corrected (pattern 3, the last of 15 like it)\n    line 7958: 2005-09-13 04:21:32 INFO KERNEL: 1 torus sender x+ retransmission error(s) (dcr 0x02f4) detected and corrected (pattern 53, the last of 2 like it)\n    line 7962: 2005-09-13 04:21:32 INFO KERNEL: CE sym 15, at 0x0397ece0, mask 0x02 (pattern 4, the last of 200 like it)\n    line 7964: 2005-09-13 04:21:33 INFO KERNEL: 1 tree receiver 2 in re-synch state event(s) (dcr 0x019a) detected (pattern 5, the last of 6 like it)\n    line 7966: 2005-09-13 04:21:33 INFO KERNEL: total of 1 ddr error(s) detected and corrected (pattern 6, the last of 56 like it)\n\n**E6 search_runbooks** (query=machine check interrupt ddr errors corrected)\n\n    <runbook id=\"bgl-hardware-fault\" section=\"Log signs\">\n    Blue Gene/L: hardware fault on a node, link or power supply\n    - machine check interrupt, machine check: i-fetch, DDR machine check register\n    - parity error in <*>, L2 dcache unit <*> parity error\n    - Power Good signal deactivated: <*> A service action may be required.\n    - Power deactivated: <*>, power module <*> is not accessible\n    - Link PGOOD error latched on link card, Temperature Over Limit on link card\n    - rts tree/torus link training failed, Error receiving packet on tree network\n    - Can not get assembly information for node card\n    - problem communicating with service card, idoproxy communication failure: socket closed\n    </runbook>\n    <runbook id=\"bgl-hardware-fault\" section=\"Next steps\">\n    Blue Gene/L: hardware fault on a node, link or power supply\n    1. Check whether a service action was planned at that time.\n    2. Group the lines by location: one card points to that part, a whole rack to power or cooling.\n    3. Take the part out of service, move its jobs away and run the diagnostics.\n    4. Replace the part if the fault returns after a restart.\n    </runbook>\n    <runbook id=\"bgl-kernel-interrupt\" section=\"Log signs\">\n    Blue Gene/L: compute kernel stops on a memory or program interrupt\n    - data TLB error interrupt\n    - data storage interrupt\n    - program interrupt: <*>\n    - instruction address: <*> and data address: <*>\n    - rts: kernel terminated for reason <*>\n    - rts panic! - stopping execution\n    - machine state register, exception syndrome register, floating point register dumps\n    </runbook>\n    <runbook id=\"bgl-hardware-fault\" section=\"What it means\">\n    Blue Gene/L: hardware fault on a node, link or power supply\n    The machine reports a fault of its own: a memory or cache error that could not be corrected,\n    a lost power supply, a link between nodes that does not come up, or a card that the control\n    system cannot reach. Lines at INFO that say an error was \"detected and corrected\" are not\n    this problem.\n    </runbook>\n\nWritten by gemini:gemini-3.6-flash. A model can be wrong: check the evidence before acting on it.\n",
+  "recorded": "2026-12-26"
+ },
+ "shop-recording/1": {
+  "incident": 1,
+  "question": null,
+  "report": {
+   "summary": "At 04:34:18 the PostgreSQL database began shutting down, and by 04:34:22 services reported \"database not reachable\" errors, causing 502 Bad Gateway responses from nginx and cascading application errors until 04:37.",
+   "likely_cause": "PostgreSQL stopped unexpectedly, making the database unreachable for the payments and orders services; the shutdown logs (E5) precede the connection\u2011refused errors (E3).",
+   "confidence": "high",
+   "evidence": [
+    "E3",
+    "E5",
+    "E1"
+   ],
+   "next_steps": [
+    "Examine PostgreSQL logs around 04:34:18 to determine why it shut down (e.g., OOM, crash, manual stop).",
+    "Restart the PostgreSQL service and verify it stays up.",
+    "Confirm that payments and orders services can successfully reconnect to the database and that nginx no longer returns 502 errors.",
+    "Review recent deployments, configuration changes, or infrastructure events that could have triggered the database shutdown.",
+    "Implement monitoring/alerts for unexpected PostgreSQL shutdowns and test failover procedures."
+   ]
+  },
+  "model": "groq:openai/gpt-oss-120b",
+  "problem_id": "4653a6fbb1ce",
+  "seconds": 6.34,
+  "runbooks": [
+   "service-unreachable"
+  ],
+  "checks": [
+   {
+    "id": "E1",
+    "check": "get_incident",
+    "args": {
+     "incident": 1
+    },
+    "why": "what happened, and why it was flagged",
+    "by": "start",
+    "ok": true,
+    "text": "log: Shop recording\nincident: 1\nseverity: high\nstart: 2026-12-26 04:34:00\nend: 2026-12-26 04:37:00\nlines: [2694, 4176]\nn_errors: 741\ntemplate: database not reachable: Can't create a connection to host postgres and port <NUM> (timeout is <NUM> and source_address is None).\nn_lines: 1483\nn_fatal: 0\nreasons: ['8 error pattern(s) seen for the first time', '3 error pattern(s) far above their usual rate']\nerrors_by_layer: web server=246, application=492, cluster=1, system=2\nerror_patterns:\n- pattern_id=51, template=database not reachable: Can't create a connection to host postgres and port <NUM> (timeout is <NUM> and source_address is None)., n_errors=246, level=ERROR, layer=application, component=payments, new=True, first_seen=2026-12-26 04:34:22, spike=True\n- pattern_id=54, template=payments service answered with status <NUM>, n_errors=245, level=ERROR, layer=application, component=orders, new=True, first_seen=2026-12-26 04:34:22, spike=True\n- pattern_id=55, template=\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>, n_errors=245, level=ERROR, layer=web server, component=nginx, new=True, first_seen=2026-12-26 04:34:22, spike=True\n- pattern_id=44, template=msg=\"ContainerStatus for \\\"<HEX>\\\" failed\" error=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\", n_errors=1, level=ERROR, layer=system, component=node-logs, new=True, first_seen=2026-12-26 04:34:19, spike=False\n- pattern_id=45, template=\"ContainerStatus from runtime service failed\" err=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\" containerID=\"<HEX>\", n_errors=1, level=ERROR, layer=system, component=node-logs, new=True, first_seen=2026-12-26 04:34:19, spike=False\n- pattern_id=50, template=payments service did not answer: timed out, n_errors=1, level=ERROR, layer=application, component=orders, new=True, first_seen=2026-12-26 04:34:22, spike=False\n(4 more lines left out)",
+    "used": true
+   },
+   {
+    "id": "E2",
+    "check": "past_incidents",
+    "args": {
+     "incident": 1
+    },
+    "why": "whether this problem is known from other logs",
+    "by": "start",
+    "ok": true,
+    "text": "known: none",
+    "used": false
+   },
+   {
+    "id": "E3",
+    "check": "show_lines",
+    "args": {
+     "pattern_id": 51,
+     "incident": 1
+    },
+    "why": "view example lines and frequency of the new database connectivity error",
+    "by": "model",
+    "ok": true,
+    "text": "log lines:\nline 2895: 2026-12-26 04:34:22 ERROR payments: database not reachable: Can't create a connection to host postgres and port 5432 (timeout is 3 and source_address is None). (pattern 51, about 100% of its lines)",
+    "used": true
+   },
+   {
+    "id": "E4",
+    "check": "pattern_history",
+    "args": {
+     "pattern_id": 51
+    },
+    "why": "see if this pattern was previously frequent or only new",
+    "by": "model",
+    "ok": true,
+    "text": "pattern_id: 51\ntemplate: database not reachable: Can't create a connection to host postgres and port <NUM> (timeout is <NUM> and source_address is None).\nn_lines: 246\nn_errors: 246\nlevel: ERROR\nfirst_ts: 2026-12-26 04:34:22\nlast_ts: 2026-12-26 04:36:29\nwindows_with_it: 3\nwindows_in_log: 23\nbusiest_windows:\n- start=2026-12-26 04:34:00, n_lines=78\n- start=2026-12-26 04:35:00, n_lines=113\n- start=2026-12-26 04:36:00, n_lines=55",
+    "used": false
+   },
+   {
+    "id": "E5",
+    "check": "lines_before",
+    "args": {
+     "incident": 1,
+     "at": "2026-12-26 04:34:00"
+    },
+    "why": "inspect context before first error to identify preceding issues",
+    "by": "model",
+    "ok": true,
+    "text": "first error line: line 2888: 2026-12-26 04:34:19 ERROR node-logs: msg=\"ContainerStatus for \\\"d05270604025be47ed87780c011d10a2d45b8067fdd6749ddf6eec6ced7834a4\\\" failed\" error=\"rpc error: code = NotF...\nlog lines:\n(3 earlier lines left out)\nline 2849: 2026-12-26 04:34:18 INFO postgres: background worker \"logical replication launcher\" (PID 72) exited with exit code 1 (pattern 21)\nline 2850: 2026-12-26 04:34:18 INFO postgres: shutting down (pattern 22)\nline 2851: 2026-12-26 04:34:18 INFO postgres: checkpoint starting: shutdown immediate (pattern 23)\nline 2852: 2026-12-26 04:34:18 INFO postgres: checkpoint complete: wrote 10 buffers (0.1%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.006 s; sync files=5, lon...\nline 2853: 2026-12-26 04:34:18 INFO postgres: database system is shut down (pattern 24)\nline 2880: 2026-12-26 04:34:19 INFO orders: order 919127 received, amount 152 (pattern 1, the last of 65 like it)\nline 2882: 2026-12-26 04:34:19 node-logs: Removed slice kubelet-kubepods-burstable-podae498227_3678_44c5_90e9_05b878ce994a.slice - libcontainer container kubelet-kubepods-burstable-podae498227_3678...\nline 2883: 2026-12-26 04:34:19 node-logs: kubelet-kubepods-burstable-podae498227_3678_44c5_90e9_05b878ce994a.slice: Consumed 17.380s CPU time. (pattern 40)\nline 2884: 2026-12-26 04:34:19 INFO node-logs: msg=\"RemoveContainer for \\\"d05270604025be47ed87780c011d10a2d45b8067fdd6749ddf6eec6ced7834a4\\\"\" (pattern 41)\nline 2885: 2026-12-26 04:34:19 INFO node-logs: \"Cleaned up orphaned pod volumes dir\" podUID=\"<UUID>\" path=\"/var/lib/kubelet/pods/<UUID>/volumes\" (pattern 42)\nline 2886: 2026-12-26 04:34:19 INFO node-logs: msg=\"RemoveContainer for \\\"d05270604025be47ed87780c011d10a2d45b8067fdd6749ddf6eec6ced7834a4\\\" returns successfully\" (pattern 43)\nline 2887: 2026-12-26 04:34:19 INFO node-logs: \"RemoveContainer\" containerID=\"d05270604025be47ed87780c011d10a2d45b8067fdd6749ddf6eec6ced7834a4\" (pattern 38, the last of 2 like it)",
+    "used": true
+   },
+   {
+    "id": "E6",
+    "check": "search_runbooks",
+    "args": {
+     "query": "database not reachable: Can't create a connection to host postgres and port <NUM> (timeout is <NUM> and source_address is None).\npayments service answered with status <NUM>\n\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>\nmsg=\"ContainerStatus for \\\"<HEX>\\\" failed\" error=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\"\n\"ContainerStatus from runtime service failed\" err=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\" containerID=\"<HEX>\""
+    },
+    "why": "matching advice",
+    "by": "fixed order",
+    "ok": true,
+    "text": "<runbook id=\"service-unreachable\" section=\"Log signs\">\nA service or dependency cannot be reached\n- connection refused, ECONNREFUSED, connect() failed (111: Connection refused)\n- could not connect to server, no route to host, network is unreachable\n- name or service not known, temporary failure in name resolution, ENOTFOUND\n- 502 Bad Gateway, 503 Service Unavailable, upstream prematurely closed connection\n</runbook>\n<runbook id=\"service-unreachable\" section=\"What it means\">\nA service or dependency cannot be reached\nA program tried to use a database, cache, queue or other service and got no connection.\n\"Refused\" means the host answered but nothing listens on that port. A name error means the\nlookup failed before any connection was tried. \"No route\" or \"unreachable\" means the\nnetwork path is missing.\n</runbook>\n<runbook id=\"service-unreachable\" section=\"Next steps\">\nA service or dependency cannot be reached\n1. Check that the service named in the line is running and listening on the expected port.\n2. From the failing machine, look up the name and connect to the port.\n3. Compare the start of the errors with the last release, configuration or network change.\n4. Read the log of the unreachable service just before the first refused connection.\n</runbook>",
+    "used": false
+   }
+  ],
+  "withheld": [],
+  "masked_values": 0,
+  "notes": [],
+  "markdown": "# Incident in Shop recording, high severity\n\n- When: 2026-12-26 04:34:00 to 2026-12-26 04:37:00\n- Size: 741 error lines among 1,483 lines\n- Error lines by layer: web server 246, application 492, cluster 1, system 2\n- Flagged because: 8 error pattern(s) seen for the first time; 3 error pattern(s) far above their usual rate\n\n## What happened\n\nAt 04:34:18 the PostgreSQL database began shutting down, and by 04:34:22 services reported \"database not reachable\" errors, causing 502 Bad Gateway responses from nginx and cascading application errors until 04:37.\n\n## Likely cause (high confidence)\n\nPostgreSQL stopped unexpectedly, making the database unreachable for the payments and orders services; the shutdown logs (E5) precede the connection\u2011refused errors (E3).\n\n## Next steps\n\n1. Examine PostgreSQL logs around 04:34:18 to determine why it shut down (e.g., OOM, crash, manual stop).\n2. Restart the PostgreSQL service and verify it stays up.\n3. Confirm that payments and orders services can successfully reconnect to the database and that nginx no longer returns 502 errors.\n4. Review recent deployments, configuration changes, or infrastructure events that could have triggered the database shutdown.\n5. Implement monitoring/alerts for unexpected PostgreSQL shutdowns and test failover procedures.\n\n## Error patterns\n\n| lines | level | layer | why flagged | pattern |\n| ---: | --- | --- | --- | --- |\n| 246 | ERROR | application | new and spike | `database not reachable: Can't create a connection to host postgres and port <NUM> (timeout is <NUM> and source_address is None).` |\n| 245 | ERROR | application | new and spike | `payments service answered with status <NUM>` |\n| 245 | ERROR | web server | new and spike | `\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>` |\n| 1 | ERROR | system | new | `msg=\"ContainerStatus for \\\"<HEX>\\\" failed\" error=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\"` |\n| 1 | ERROR | system | new | `\"ContainerStatus from runtime service failed\" err=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\" containerID=\"<HEX>\"` |\n| 1 | ERROR | application | new | `payments service did not answer: timed out` |\n| 1 | ERROR | web server | new | `\"POST /orders HTTP/<NUM>\" <NUM> Gateway Timeout <NUM>` |\n| 1 | WARN | cluster | new | `Unhealthy: Readiness probe failed: localhost:<NUM> - no response` |\n\n## Evidence\n\nThe checks the answer is based on. Values such as addresses and ids are masked.\n\n**E1 get_incident** (incident=1)\n\n    log: Shop recording\n    incident: 1\n    severity: high\n    start: 2026-12-26 04:34:00\n    end: 2026-12-26 04:37:00\n    lines: [2694, 4176]\n    n_errors: 741\n    template: database not reachable: Can't create a connection to host postgres and port <NUM> (timeout is <NUM> and source_address is None).\n    n_lines: 1483\n    n_fatal: 0\n    reasons: ['8 error pattern(s) seen for the first time', '3 error pattern(s) far above their usual rate']\n    errors_by_layer: web server=246, application=492, cluster=1, system=2\n    error_patterns:\n    - pattern_id=51, template=database not reachable: Can't create a connection to host postgres and port <NUM> (timeout is <NUM> and source_address is None)., n_errors=246, level=ERROR, layer=application, component=payments, new=True, first_seen=2026-12-26 04:34:22, spike=True\n    - pattern_id=54, template=payments service answered with status <NUM>, n_errors=245, level=ERROR, layer=application, component=orders, new=True, first_seen=2026-12-26 04:34:22, spike=True\n    - pattern_id=55, template=\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>, n_errors=245, level=ERROR, layer=web server, component=nginx, new=True, first_seen=2026-12-26 04:34:22, spike=True\n    - pattern_id=44, template=msg=\"ContainerStatus for \\\"<HEX>\\\" failed\" error=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\", n_errors=1, level=ERROR, layer=system, component=node-logs, new=True, first_seen=2026-12-26 04:34:19, spike=False\n    - pattern_id=45, template=\"ContainerStatus from runtime service failed\" err=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\" containerID=\"<HEX>\", n_errors=1, level=ERROR, layer=system, component=node-logs, new=True, first_seen=2026-12-26 04:34:19, spike=False\n    - pattern_id=50, template=payments service did not answer: timed out, n_errors=1, level=ERROR, layer=application, component=orders, new=True, first_seen=2026-12-26 04:34:22, spike=False\n    (4 more lines left out)\n\n**E3 show_lines** (pattern_id=51, incident=1)\n\n    log lines:\n    line 2895: 2026-12-26 04:34:22 ERROR payments: database not reachable: Can't create a connection to host postgres and port 5432 (timeout is 3 and source_address is None). (pattern 51, about 100% of its lines)\n\n**E5 lines_before** (incident=1, at=2026-12-26 04:34:00)\n\n    first error line: line 2888: 2026-12-26 04:34:19 ERROR node-logs: msg=\"ContainerStatus for \\\"d05270604025be47ed87780c011d10a2d45b8067fdd6749ddf6eec6ced7834a4\\\" failed\" error=\"rpc error: code = NotF...\n    log lines:\n    (3 earlier lines left out)\n    line 2849: 2026-12-26 04:34:18 INFO postgres: background worker \"logical replication launcher\" (PID 72) exited with exit code 1 (pattern 21)\n    line 2850: 2026-12-26 04:34:18 INFO postgres: shutting down (pattern 22)\n    line 2851: 2026-12-26 04:34:18 INFO postgres: checkpoint starting: shutdown immediate (pattern 23)\n    line 2852: 2026-12-26 04:34:18 INFO postgres: checkpoint complete: wrote 10 buffers (0.1%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.006 s; sync files=5, lon...\n    line 2853: 2026-12-26 04:34:18 INFO postgres: database system is shut down (pattern 24)\n    line 2880: 2026-12-26 04:34:19 INFO orders: order 919127 received, amount 152 (pattern 1, the last of 65 like it)\n    line 2882: 2026-12-26 04:34:19 node-logs: Removed slice kubelet-kubepods-burstable-podae498227_3678_44c5_90e9_05b878ce994a.slice - libcontainer container kubelet-kubepods-burstable-podae498227_3678...\n    line 2883: 2026-12-26 04:34:19 node-logs: kubelet-kubepods-burstable-podae498227_3678_44c5_90e9_05b878ce994a.slice: Consumed 17.380s CPU time. (pattern 40)\n    line 2884: 2026-12-26 04:34:19 INFO node-logs: msg=\"RemoveContainer for \\\"d05270604025be47ed87780c011d10a2d45b8067fdd6749ddf6eec6ced7834a4\\\"\" (pattern 41)\n    line 2885: 2026-12-26 04:34:19 INFO node-logs: \"Cleaned up orphaned pod volumes dir\" podUID=\"<UUID>\" path=\"/var/lib/kubelet/pods/<UUID>/volumes\" (pattern 42)\n    line 2886: 2026-12-26 04:34:19 INFO node-logs: msg=\"RemoveContainer for \\\"d05270604025be47ed87780c011d10a2d45b8067fdd6749ddf6eec6ced7834a4\\\" returns successfully\" (pattern 43)\n    line 2887: 2026-12-26 04:34:19 INFO node-logs: \"RemoveContainer\" containerID=\"d05270604025be47ed87780c011d10a2d45b8067fdd6749ddf6eec6ced7834a4\" (pattern 38, the last of 2 like it)\n\nWritten by groq:openai/gpt-oss-120b. A model can be wrong: check the evidence before acting on it.\n",
+  "recorded": "2026-12-26"
+ },
+ "shop-recording/2": {
+  "incident": 2,
+  "question": null,
+  "report": {
+   "summary": "Between 04:47:00 and 04:50:00 on 2026-12-26, the payments service failed to handle requests due to a KeyError: 'currency' exception in shop.py, causing 502 Bad Gateway errors from the web server and readiness probe failures.",
+   "likely_cause": "A code defect in the payments service (release 2.1.0) where the 'currency' field is missing from the request body, causing a KeyError at shop.py:80. This was triggered immediately after the service was scaled up from 0 to 1 replica at 04:47:58.",
+   "confidence": "high",
+   "evidence": [
+    "E1",
+    "E3",
+    "E4",
+    "E5",
+    "E6",
+    "E7"
+   ],
+   "next_steps": [
+    "Inspect the request payloads sent to the payments service to confirm if the 'currency' field is missing or if the code expects a different key name.",
+    "Review the code change in shop.py line 80 in release 2.1.0 to determine if the logic for handling the 'currency' field was altered or if input validation is missing.",
+    "Check the upstream service (orders) to ensure it is correctly including the 'currency' field in the payload sent to the payments service.",
+    "Rollback the payments service to the previous stable version if the code change is confirmed to be the cause.",
+    "Add input validation to the payments service to handle missing 'currency' fields gracefully instead of crashing with a KeyError."
+   ]
+  },
+  "model": "groq:qwen/qwen3.8-27b",
+  "problem_id": "550a844cd0b4",
+  "seconds": 5.38,
+  "runbooks": [
+   "service-unreachable"
+  ],
+  "checks": [
+   {
+    "id": "E1",
+    "check": "get_incident",
+    "args": {
+     "incident": 2
+    },
+    "why": "what happened, and why it was flagged",
+    "by": "start",
+    "ok": true,
+    "text": "log: Shop recording\nincident: 2\nseverity: high\nstart: 2026-12-26 04:47:00\nend: 2026-12-26 04:50:00\nlines: [8705, 10298]\nn_errors: 613\ntemplate: payments service answered with status <NUM>\nn_lines: 1594\nn_fatal: 0\nreasons: ['2 error pattern(s) seen for the first time', '3 error pattern(s) far above their usual rate']\nerrors_by_layer: web server=204, application=408, cluster=1\nerror_patterns:\n- pattern_id=54, template=payments service answered with status <NUM>, n_errors=204, level=ERROR, layer=application, component=orders, new=False, spike=True\n- pattern_id=55, template=\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>, n_errors=204, level=ERROR, layer=web server, component=nginx, new=False, spike=True\n- pattern_id=112, template=request /pay failed, n_errors=204, level=ERROR, layer=application, component=payments, new=True, first_seen=2026-12-26 04:48:00, spike=True, exception=KeyError: 'currency', thrown_at=shop.py:80\n- pattern_id=110, template=Unhealthy: Readiness probe failed: Get \"<URL> dial tcp <IP>:<NUM>: connect: connection refused, n_errors=1, level=WARN, layer=cluster, component=kubernetes, new=True, first_seen=2026-12-26 04:47:59, spike=False\nn_error_patterns: 4\nearlier_in_this_log: count=1, last=2026-12-26 04:34:00",
+    "used": true
+   },
+   {
+    "id": "E2",
+    "check": "past_incidents",
+    "args": {
+     "incident": 2
+    },
+    "why": "whether this problem is known from other logs",
+    "by": "start",
+    "ok": true,
+    "text": "known: none",
+    "used": false
+   },
+   {
+    "id": "E3",
+    "check": "show_lines",
+    "args": {
+     "pattern_id": 112,
+     "incident": 2
+    },
+    "why": "view example lines and frequency of the new KeyError pattern",
+    "by": "model",
+    "ok": true,
+    "text": "log lines:\nline 9225: 2026-12-26 04:48:00 ERROR payments: request /pay failed\nTraceback (most recent call last):\n  File \"/shop.py\", line 98, in do_POST\n    self.answer(200, action(body))\n                     ^^^^^^^^^^^^\n  File \"/shop.py\", line 80, in pay\n    amount = f\"{amount} {body['currency']}\"\n                         ~~~~^^^^^^^^^^^^\nKeyError: 'currency' (pattern 112, about 100% of its lines)",
+    "used": true
+   },
+   {
+    "id": "E4",
+    "check": "pattern_history",
+    "args": {
+     "pattern_id": 112
+    },
+    "why": "determine when this pattern started and its recent spikes",
+    "by": "model",
+    "ok": true,
+    "text": "pattern_id: 112\ntemplate: request /pay failed\nn_lines: 204\nn_errors: 204\nlevel: ERROR\nfirst_ts: 2026-12-26 04:48:00\nlast_ts: 2026-12-26 04:49:40\nwindows_with_it: 2\nwindows_in_log: 23\nbusiest_windows:\n- start=2026-12-26 04:48:00, n_lines=123\n- start=2026-12-26 04:49:00, n_lines=81",
+    "used": true
+   },
+   {
+    "id": "E5",
+    "check": "compare_before_after",
+    "args": {
+     "incident": 2,
+     "at": "2026-12-26 04:47:00",
+     "minutes": 5
+    },
+    "why": "see which error patterns appeared or increased right after the incident began",
+    "by": "model",
+    "ok": true,
+    "text": "before_minutes: 5\nafter_minutes: 5\nspike_ratio: 3.0\nmin_count: 10\nlines_before: 2274\nlines_after: 1870\nerror_share_before: 0.0\nerror_share_after: 0.329947\nchanges:\n- pattern_id=54, template=payments service answered with status <NUM>, change=new, is_error=True, n_before=0, n_after=204, seen_earlier=True\n- pattern_id=55, template=\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>, change=new, is_error=True, n_before=0, n_after=204, seen_earlier=True\n- pattern_id=112, template=request /pay failed, change=new, is_error=True, n_before=0, n_after=204, seen_earlier=False\n- pattern_id=44, template=msg=\"ContainerStatus for \\\"<HEX>\\\" failed\" error=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\", change=new, is_error=True, n_before=0, n_after=2, seen_earlier=True\n- pattern_id=45, template=\"ContainerStatus from runtime service failed\" err=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\" containerID=\"<HEX>\", change=new, is_error=True, n_before=0, n_after=2, seen_earlier=True\n- pattern_id=110, template=Unhealthy: Readiness probe failed: Get \"<URL> dial tcp <IP>:<NUM>: connect: connection refused, change=new, is_error=True, n_before=0, n_after=1, seen_earlier=False\nhidden_non_error_changes: 53\ncompared_at: 2026-12-26 04:47:00",
+    "used": true
+   },
+   {
+    "id": "E6",
+    "check": "lines_before",
+    "args": {
+     "incident": 2,
+     "at": "2026-12-26 04:48:00"
+    },
+    "why": "view context and request payload just before the KeyError that caused pattern 112",
+    "by": "model",
+    "ok": true,
+    "text": "log lines:\n(1 earlier lines left out)\nline 9174: 2026-12-26 04:47:59 INFO node-logs: msg=\"StartContainer for \\\"b7291da0656a7798f2739c2facb7e9ff8531340ca3b48b45f1037bcf4f4565d4\\\"\" (pattern 65)\nline 9175: 2026-12-26 04:47:59 INFO node-logs: msg=\"connecting to shim b7291da0656a7798f2739c2facb7e9ff8531340ca3b48b45f1037bcf4f4565d4\" address=\"unix:///run/containerd/s/9b2609e174b1ff5c49293bbf66...\nline 9176: 2026-12-26 04:47:59 node-logs: Started cri-containerd-b7291da0656a7798f2739c2facb7e9ff8531340ca3b48b45f1037bcf4f4565d4.scope - libcontainer container b7291da0656a7798f2739c2facb7e9ff8531...\nline 9177: 2026-12-26 04:47:59 INFO node-logs: msg=\"StartContainer for \\\"b7291da0656a7798f2739c2facb7e9ff8531340ca3b48b45f1037bcf4f4565d4\\\" returns successfully\" (pattern 67)\nline 9178: 2026-12-26 04:47:59 INFO orders: order 221443 received, amount 10 (pattern 1, the last of 69 like it)\nline 9179: 2026-12-26 04:47:59 INFO payments: payment for order 221443 accepted (pattern 2, the last of 70 like it)\nline 9180: 2026-12-26 04:47:59 INFO orders: order 221443 confirmed (pattern 3, the last of 70 like it)\nline 9181: 2026-12-26 04:47:59 INFO nginx: \"POST /orders HTTP/1.1\" 200 OK 28 (pattern 4, the last of 70 like it)\nline 9210: 2026-12-26 04:47:58 INFO kubernetes: ScalingReplicaSet: Scaled up replica set payments-589779df4 from 0 to 1 (pattern 49)\nline 9211: 2026-12-26 04:47:59 INFO kubernetes: Pulled: Container image \"shop-app:1\" already present on machine (pattern 71)\nline 9212: 2026-12-26 04:47:59 INFO kubernetes: Created: Created container: payments (pattern 72)\nline 9213: 2026-12-26 04:47:59 INFO kubernetes: Started: Started container payments (pattern 73)\nline 9214: 2026-12-26 04:47:59 WARN kubernetes: Unhealthy: Readiness probe failed: Get \"http://<IP>:8000/\": dial tcp <IP>:8000: connect: connection refused (pattern 110)\nline 9224: 2026-12-26 04:47:59 INFO payments: payments release 2.1.0 started (pattern 111)",
+    "used": true
+   },
+   {
+    "id": "E7",
+    "check": "search_lines",
+    "args": {
+     "text": "currency",
+     "incident": 2
+    },
+    "why": "find any other log lines mentioning the missing 'currency' field to confirm root cause",
+    "by": "model",
+    "ok": true,
+    "text": "searched: currency\nlog lines:\nline 9225: 2026-12-26 04:48:00 ERROR payments: request /pay failed\nTraceback (most recent call last):\n  File \"/shop.py\", line 98, in do_POST\n    self.answer(200, action(body))\n                     ^^^^^^^^^^^^\n  File \"/shop.py\", line 80, in pay\n    amount = f\"{amount} {body['currency']}\"\n                         ~~~~^^^^^^^^^^^^\nKeyError: 'currency' (pattern 112)\nline 9226: 2026-12-26 04:48:01 ERROR payments: request /pay failed\nTraceback (most recent call last):\n  File \"/shop.py\", line 98, in do_POST\n    self.answer(200, action(body))\n                     ^^^^^^^^^^^^\n  File \"/shop.py\", line 80, in pay\n    amount = f\"{amount} {body['currency']}\"\n                         ~~~~^^^^^^^^^^^^\nKeyError: 'currency' (pattern 112)\nline 9231: 2026-12-26 04:48:01 ERROR payments: request /pay failed\nTraceback (most recent call last):\n  File \"/shop.py\", line 98, in do_POST\n    self.answer(200, action(body))\n                     ^^^^^^^^^^^^\n  File \"/shop.py\", line 80, in pay\n    amount = f\"{amount} {body['currency']}\"\n                         ~~~~^^^^^^^^^^^^\nKeyError: 'currency' (pattern 112)\nline 9235: 2026-12-26 04:48:02 ERROR payments: request /pay failed\nTraceback (most recent call last):\n  File \"/shop.py\", line 98, in do_POST\n    self.answer(200, action(body))\n                     ^^^^^^^^^^^^\n  File \"/shop.py\", line 80, in pay\n    amount = f\"{amount} {body['currency']}\"\n                         ~~~~^^^^^^^^^^^^\nKeyError: 'currency' (pattern 112)\nline 9239: 2026-12-26 04:48:03 ERROR payments: request /pay failed\nTraceback (most recent call last):\n  File \"/shop.py\", line 98, in do_POST\n    self.answer(200, action(body))\n                     ^^^^^^^^^^^^\n  File \"/shop.py\", line 80, in pay\n    amount = f\"{amount} {body['currency']}\"\n                         ~~~~^^^^^^^^^^^^\nKeyError: 'currency' (pattern 112)\n(5 more lines left out)",
+    "used": true
+   },
+   {
+    "id": "E8",
+    "check": "search_runbooks",
+    "args": {
+     "query": "payments service answered with status <NUM>\n\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>\nrequest /pay failed\nUnhealthy: Readiness probe failed: Get \"<URL> dial tcp <IP>:<NUM>: connect: connection refused"
+    },
+    "why": "matching advice",
+    "by": "fixed order",
+    "ok": true,
+    "text": "<runbook id=\"service-unreachable\" section=\"Log signs\">\nA service or dependency cannot be reached\n- connection refused, ECONNREFUSED, connect() failed (111: Connection refused)\n- could not connect to server, no route to host, network is unreachable\n- name or service not known, temporary failure in name resolution, ENOTFOUND\n- 502 Bad Gateway, 503 Service Unavailable, upstream prematurely closed connection\n</runbook>\n<runbook id=\"service-unreachable\" section=\"Next steps\">\nA service or dependency cannot be reached\n1. Check that the service named in the line is running and listening on the expected port.\n2. From the failing machine, look up the name and connect to the port.\n3. Compare the start of the errors with the last release, configuration or network change.\n4. Read the log of the unreachable service just before the first refused connection.\n</runbook>\n<runbook id=\"service-unreachable\" section=\"What it means\">\nA service or dependency cannot be reached\nA program tried to use a database, cache, queue or other service and got no connection.\n\"Refused\" means the host answered but nothing listens on that port. A name error means the\nlookup failed before any connection was tried. \"No route\" or \"unreachable\" means the\nnetwork path is missing.\n</runbook>",
+    "used": false
+   }
+  ],
+  "withheld": [],
+  "masked_values": 0,
+  "notes": [
+   "models that did not answer: groq:openai/gpt-oss-120b: skipped, 12098/8000 tokens this minute"
+  ],
+  "markdown": "# Incident in Shop recording, high severity\n\n- When: 2026-12-26 04:47:00 to 2026-12-26 04:50:00\n- Size: 613 error lines among 1,594 lines\n- Error lines by layer: web server 204, application 408, cluster 1\n- Flagged because: 2 error pattern(s) seen for the first time; 3 error pattern(s) far above their usual rate\n\n## What happened\n\nBetween 04:47:00 and 04:50:00 on 2026-12-26, the payments service failed to handle requests due to a KeyError: 'currency' exception in shop.py, causing 502 Bad Gateway errors from the web server and readiness probe failures.\n\n## Likely cause (high confidence)\n\nA code defect in the payments service (release 2.1.0) where the 'currency' field is missing from the request body, causing a KeyError at shop.py:80. This was triggered immediately after the service was scaled up from 0 to 1 replica at 04:47:58.\n\n## Next steps\n\n1. Inspect the request payloads sent to the payments service to confirm if the 'currency' field is missing or if the code expects a different key name.\n2. Review the code change in shop.py line 80 in release 2.1.0 to determine if the logic for handling the 'currency' field was altered or if input validation is missing.\n3. Check the upstream service (orders) to ensure it is correctly including the 'currency' field in the payload sent to the payments service.\n4. Rollback the payments service to the previous stable version if the code change is confirmed to be the cause.\n5. Add input validation to the payments service to handle missing 'currency' fields gracefully instead of crashing with a KeyError.\n\n## Error patterns\n\n| lines | level | layer | why flagged | pattern |\n| ---: | --- | --- | --- | --- |\n| 204 | ERROR | application | spike | `payments service answered with status <NUM>` |\n| 204 | ERROR | web server | spike | `\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>` |\n| 204 | ERROR | application | new and spike | `request /pay failed` |\n| 1 | WARN | cluster | new | `Unhealthy: Readiness probe failed: Get \"<URL> dial tcp <IP>:<NUM>: connect: connection refused` |\n\n## Evidence\n\nThe checks the answer is based on. Values such as addresses and ids are masked.\n\n**E1 get_incident** (incident=2)\n\n    log: Shop recording\n    incident: 2\n    severity: high\n    start: 2026-12-26 04:47:00\n    end: 2026-12-26 04:50:00\n    lines: [8705, 10298]\n    n_errors: 613\n    template: payments service answered with status <NUM>\n    n_lines: 1594\n    n_fatal: 0\n    reasons: ['2 error pattern(s) seen for the first time', '3 error pattern(s) far above their usual rate']\n    errors_by_layer: web server=204, application=408, cluster=1\n    error_patterns:\n    - pattern_id=54, template=payments service answered with status <NUM>, n_errors=204, level=ERROR, layer=application, component=orders, new=False, spike=True\n    - pattern_id=55, template=\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>, n_errors=204, level=ERROR, layer=web server, component=nginx, new=False, spike=True\n    - pattern_id=112, template=request /pay failed, n_errors=204, level=ERROR, layer=application, component=payments, new=True, first_seen=2026-12-26 04:48:00, spike=True, exception=KeyError: 'currency', thrown_at=shop.py:80\n    - pattern_id=110, template=Unhealthy: Readiness probe failed: Get \"<URL> dial tcp <IP>:<NUM>: connect: connection refused, n_errors=1, level=WARN, layer=cluster, component=kubernetes, new=True, first_seen=2026-12-26 04:47:59, spike=False\n    n_error_patterns: 4\n    earlier_in_this_log: count=1, last=2026-12-26 04:34:00\n\n**E3 show_lines** (pattern_id=112, incident=2)\n\n    log lines:\n    line 9225: 2026-12-26 04:48:00 ERROR payments: request /pay failed\n    Traceback (most recent call last):\n      File \"/shop.py\", line 98, in do_POST\n        self.answer(200, action(body))\n                         ^^^^^^^^^^^^\n      File \"/shop.py\", line 80, in pay\n        amount = f\"{amount} {body['currency']}\"\n                             ~~~~^^^^^^^^^^^^\n    KeyError: 'currency' (pattern 112, about 100% of its lines)\n\n**E4 pattern_history** (pattern_id=112)\n\n    pattern_id: 112\n    template: request /pay failed\n    n_lines: 204\n    n_errors: 204\n    level: ERROR\n    first_ts: 2026-12-26 04:48:00\n    last_ts: 2026-12-26 04:49:40\n    windows_with_it: 2\n    windows_in_log: 23\n    busiest_windows:\n    - start=2026-12-26 04:48:00, n_lines=123\n    - start=2026-12-26 04:49:00, n_lines=81\n\n**E5 compare_before_after** (incident=2, at=2026-12-26 04:47:00, minutes=5)\n\n    before_minutes: 5\n    after_minutes: 5\n    spike_ratio: 3.0\n    min_count: 10\n    lines_before: 2274\n    lines_after: 1870\n    error_share_before: 0.0\n    error_share_after: 0.329947\n    changes:\n    - pattern_id=54, template=payments service answered with status <NUM>, change=new, is_error=True, n_before=0, n_after=204, seen_earlier=True\n    - pattern_id=55, template=\"POST /orders HTTP/<NUM>\" <NUM> Bad Gateway <NUM>, change=new, is_error=True, n_before=0, n_after=204, seen_earlier=True\n    - pattern_id=112, template=request /pay failed, change=new, is_error=True, n_before=0, n_after=204, seen_earlier=False\n    - pattern_id=44, template=msg=\"ContainerStatus for \\\"<HEX>\\\" failed\" error=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\", change=new, is_error=True, n_before=0, n_after=2, seen_earlier=True\n    - pattern_id=45, template=\"ContainerStatus from runtime service failed\" err=\"rpc error: code = NotFound desc = an error occurred when try to find container \\\"<HEX>\\\": not found\" containerID=\"<HEX>\", change=new, is_error=True, n_before=0, n_after=2, seen_earlier=True\n    - pattern_id=110, template=Unhealthy: Readiness probe failed: Get \"<URL> dial tcp <IP>:<NUM>: connect: connection refused, change=new, is_error=True, n_before=0, n_after=1, seen_earlier=False\n    hidden_non_error_changes: 53\n    compared_at: 2026-12-26 04:47:00\n\n**E6 lines_before** (incident=2, at=2026-12-26 04:48:00)\n\n    log lines:\n    (1 earlier lines left out)\n    line 9174: 2026-12-26 04:47:59 INFO node-logs: msg=\"StartContainer for \\\"b7291da0656a7798f2739c2facb7e9ff8531340ca3b48b45f1037bcf4f4565d4\\\"\" (pattern 65)\n    line 9175: 2026-12-26 04:47:59 INFO node-logs: msg=\"connecting to shim b7291da0656a7798f2739c2facb7e9ff8531340ca3b48b45f1037bcf4f4565d4\" address=\"unix:///run/containerd/s/9b2609e174b1ff5c49293bbf66...\n    line 9176: 2026-12-26 04:47:59 node-logs: Started cri-containerd-b7291da0656a7798f2739c2facb7e9ff8531340ca3b48b45f1037bcf4f4565d4.scope - libcontainer container b7291da0656a7798f2739c2facb7e9ff8531...\n    line 9177: 2026-12-26 04:47:59 INFO node-logs: msg=\"StartContainer for \\\"b7291da0656a7798f2739c2facb7e9ff8531340ca3b48b45f1037bcf4f4565d4\\\" returns successfully\" (pattern 67)\n    line 9178: 2026-12-26 04:47:59 INFO orders: order 221443 received, amount 10 (pattern 1, the last of 69 like it)\n    line 9179: 2026-12-26 04:47:59 INFO payments: payment for order 221443 accepted (pattern 2, the last of 70 like it)\n    line 9180: 2026-12-26 04:47:59 INFO orders: order 221443 confirmed (pattern 3, the last of 70 like it)\n    line 9181: 2026-12-26 04:47:59 INFO nginx: \"POST /orders HTTP/1.1\" 200 OK 28 (pattern 4, the last of 70 like it)\n    line 9210: 2026-12-26 04:47:58 INFO kubernetes: ScalingReplicaSet: Scaled up replica set payments-589779df4 from 0 to 1 (pattern 49)\n    line 9211: 2026-12-26 04:47:59 INFO kubernetes: Pulled: Container image \"shop-app:1\" already present on machine (pattern 71)\n    line 9212: 2026-12-26 04:47:59 INFO kubernetes: Created: Created container: payments (pattern 72)\n    line 9213: 2026-12-26 04:47:59 INFO kubernetes: Started: Started container payments (pattern 73)\n    line 9214: 2026-12-26 04:47:59 WARN kubernetes: Unhealthy: Readiness probe failed: Get \"http://<IP>:8000/\": dial tcp <IP>:8000: connect: connection refused (pattern 110)\n    line 9224: 2026-12-26 04:47:59 INFO payments: payments release 2.1.0 started (pattern 111)\n\n**E7 search_lines** (text=currency, incident=2)\n\n    searched: currency\n    log lines:\n    line 9225: 2026-12-26 04:48:00 ERROR payments: request /pay failed\n    Traceback (most recent call last):\n      File \"/shop.py\", line 98, in do_POST\n        self.answer(200, action(body))\n                         ^^^^^^^^^^^^\n      File \"/shop.py\", line 80, in pay\n        amount = f\"{amount} {body['currency']}\"\n                             ~~~~^^^^^^^^^^^^\n    KeyError: 'currency' (pattern 112)\n    line 9226: 2026-12-26 04:48:01 ERROR payments: request /pay failed\n    Traceback (most recent call last):\n      File \"/shop.py\", line 98, in do_POST\n        self.answer(200, action(body))\n                         ^^^^^^^^^^^^\n      File \"/shop.py\", line 80, in pay\n        amount = f\"{amount} {body['currency']}\"\n                             ~~~~^^^^^^^^^^^^\n    KeyError: 'currency' (pattern 112)\n    line 9231: 2026-12-26 04:48:01 ERROR payments: request /pay failed\n    Traceback (most recent call last):\n      File \"/shop.py\", line 98, in do_POST\n        self.answer(200, action(body))\n                         ^^^^^^^^^^^^\n      File \"/shop.py\", line 80, in pay\n        amount = f\"{amount} {body['currency']}\"\n                             ~~~~^^^^^^^^^^^^\n    KeyError: 'currency' (pattern 112)\n    line 9235: 2026-12-26 04:48:02 ERROR payments: request /pay failed\n    Traceback (most recent call last):\n      File \"/shop.py\", line 98, in do_POST\n        self.answer(200, action(body))\n                         ^^^^^^^^^^^^\n      File \"/shop.py\", line 80, in pay\n        amount = f\"{amount} {body['currency']}\"\n                             ~~~~^^^^^^^^^^^^\n    KeyError: 'currency' (pattern 112)\n    line 9239: 2026-12-26 04:48:03 ERROR payments: request /pay failed\n    Traceback (most recent call last):\n      File \"/shop.py\", line 98, in do_POST\n        self.answer(200, action(body))\n                         ^^^^^^^^^^^^\n      File \"/shop.py\", line 80, in pay\n        amount = f\"{amount} {body['currency']}\"\n                             ~~~~^^^^^^^^^^^^\n    KeyError: 'currency' (pattern 112)\n    (5 more lines left out)\n\nWritten by groq:qwen/qwen3.8-27b. A model can be wrong: check the evidence before acting on it.\n",
+  "recorded": "2026-12-26"
+ }
+}

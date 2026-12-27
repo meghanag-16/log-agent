@@ -1,6 +1,6 @@
 import pytest
 
-from log_agent.agent.runbooks import (
+from emberwatch.agent.runbooks import (
     QUERY_INSTRUCTION,
     keyword_query,
     load_runbooks,

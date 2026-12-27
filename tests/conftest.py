@@ -1,5 +1,6 @@
 import hashlib
 import math
+import os
 import re
 import uuid
 from pathlib import Path
@@ -8,11 +9,17 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from log_agent import db
-from log_agent.config import load_settings
+from emberwatch import db
+from emberwatch.config import load_settings
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ROOT = Path(__file__).resolve().parents[1]
+# The emberwatch command reads .env of the project, which would make a test depend on the laptop it
+# runs on and leave its settings for the tests after it.
+os.environ.setdefault("EMBERWATCH_ENV_FILE", str(ROOT / "tests" / "none.env"))
+# What tests do is not recorded in the accounts of the person who runs them.
+for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "CONFIDENT_API_KEY"):
+    os.environ[name] = ""
 
 
 @pytest.fixture(scope="session")

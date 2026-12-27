@@ -3,9 +3,9 @@
 import httpx
 import pytest
 
-from log_agent.llm.budget import Budget, Limits, _duration
-from log_agent.llm.providers import Provider, ProviderError, Reply, parse_json
-from log_agent.llm.router import NoModelAvailable, Router
+from emberwatch.llm.budget import Budget, Limits, _duration
+from emberwatch.llm.providers import Provider, ProviderError, Reply, parse_json
+from emberwatch.llm.router import NoModelAvailable, Router
 
 
 class Clock:
@@ -135,7 +135,7 @@ def test_parse_json_strips_fences():
 
 
 def test_catalog_models_expand_with_own_limits(monkeypatch):
-    from log_agent.llm.providers import load_providers
+    from emberwatch.llm.providers import load_providers
 
     for k in ("GROQ_MODELS", "GEMINI_MODELS", "OPENROUTER_MODELS", "GEMINI_MODEL",
               "GROQ_MODEL", "OPENROUTER_MODEL", "GEMINI_RPM", "GEMINI_RPD"):  # fmt: skip
@@ -156,7 +156,7 @@ def test_catalog_models_expand_with_own_limits(monkeypatch):
 
 
 def test_models_env_with_own_limits_and_preferred_model(monkeypatch):
-    from log_agent.llm.providers import load_providers
+    from emberwatch.llm.providers import load_providers
 
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     monkeypatch.setenv("GEMINI_MODELS", "gemini-3.5-flash-lite,new-model=2/9/-/-,other")
@@ -275,3 +275,49 @@ def test_limits_are_reached_exactly(tmp_path):
     assert b.can_call("g", lim, 40)[0] and not b.can_call("g", lim, 41)[0]
     day = Limits(rpm=None, rpd=None, tpm=None, tpd=150)
     assert b.can_call("g", day, 90)[0] and "tokens today" in b.can_call("g", day, 91)[1]
+
+
+def test_the_judge_is_not_replaced_by_another_provider(tmp_path):
+    gem = _model("gemini", "flash", True, [GOOD])
+    groq = _model("groq", "big", True, [GOOD])
+    r = _router(tmp_path, **{gem.name: gem, groq.name: groq})
+    assert r.run("judge", "s", "u", lambda d: d).provider == "gemini"
+    with pytest.raises(NoModelAvailable):
+        _router(tmp_path, **{groq.name: groq}).run("judge", "s", "u", lambda d: d)
+
+
+def test_gemini_has_room_to_think_and_says_when_it_was_not_enough(monkeypatch):
+    """Its thinking counts as part of the answer: with 1,200 tokens nothing was left to say."""
+    sent = []
+    cut = {"choices": [{"message": {}, "finish_reason": "length"}]}
+
+    def post(url, json, timeout, headers=None):
+        sent.append(json)
+        return _answer(json=cut)
+
+    monkeypatch.setattr(httpx, "post", post)
+    for group, model in (("gemini", "gemini-3.8-flash"), ("gemini", "gemma-4"), ("groq", "m")):
+        p = Provider(f"{group}:{model}", "openai", "http://x", model, "k", Limits(), True,
+                     group=group)  # fmt: skip
+        with pytest.raises(ProviderError, match="length limit"):
+            p.chat("s", "u")
+    assert [b["max_tokens"] for b in sent] == [8192, 8192, 1200]
+    assert [b.get("reasoning_effort") for b in sent] == ["low", None, None]
+
+
+def test_two_programs_share_one_budget(tmp_path):
+    """The API and a command run at the same time; neither may undo what the other counted."""
+    path = tmp_path / "usage.json"
+    limits = Limits(rpm=None, rpd=3, tpm=None, tpd=None)
+    one, two = Budget(path), Budget(path)
+    for budget in (one, two, one):
+        assert budget.can_call("g", limits, 1)[0]
+        budget.record("g", limits, 1)
+    assert not one.can_call("g", limits, 1)[0] and not two.can_call("g", limits, 1)[0]
+
+
+def test_a_misspelt_provider_is_named(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_FIX_ORDER", "grok,groq")
+    groq = _model("groq", "big", True, [ProviderError("down")])
+    with pytest.raises(NoModelAvailable, match="grok: not configured"):
+        _router(tmp_path, **{groq.name: groq}).run("fix", "s", "u", lambda d: d)

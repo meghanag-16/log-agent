@@ -1,5 +1,10 @@
-from log_agent.masking.regex_masker import mask_text
-from log_agent.parsing.template_parser import TemplateParser, extract_params, variable_positions
+import itertools
+import random
+import time
+
+from emberwatch.masking.regex_masker import mask_text
+from emberwatch.parsing.template_parser import TemplateParser, extract_params, variable_positions
+from emberwatch.pipeline.lines import settings_for
 
 
 def _parse_all(parser, raw_lines):
@@ -70,3 +75,19 @@ def test_messages_with_other_words_stay_apart_and_values_do_not():
     # HDFS and BGL keep plain Drain, which their stored patterns were made with.
     plain = TemplateParser()
     assert len({plain.parse(m).template_id for m in BGL_ENDINGS}) < 4
+
+
+def test_thousands_of_different_messages_do_not_slow_reading_down():
+    """Free text makes a new pattern of every line; each was compared with all before it."""
+    words = ["".join(p) for p in itertools.product("bcdfgklmnp", "aeiou", "rst", "aeiou")]
+    chance = random.Random(0)
+
+    def seconds(n):
+        parser = settings_for(None, []).parser()
+        lines = [" ".join(chance.choices(words, k=8)) for _ in range(n)]
+        started = time.perf_counter()
+        _parse_all(parser, lines)
+        assert parser.cluster_count > n * 0.9
+        return time.perf_counter() - started
+
+    assert seconds(4000) < 10 * seconds(1000)

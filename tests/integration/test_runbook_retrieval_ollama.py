@@ -1,7 +1,7 @@
 """Runbook retrieval with the real embedding model in Ollama, on the labelled queries in
 evals/runbook_retrieval.csv. Throwaway schema. The threshold is a floor that catches a
 broken pipeline (wrong model, empty vectors, bad prefix), not a quality target; the
-measured numbers come from `log-agent-explain eval`.
+measured numbers come from `emberwatch explain eval`.
 """
 
 from pathlib import Path
@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 from psycopg import sql
 
-from log_agent.agent import runbooks
-from log_agent.agent import store as agent_store
-from log_agent.agent.cli import DEFAULT_EVAL_CASES, load_eval_cases, retrieval_scores
-from log_agent.mcp_server.server import ollama_embedder
+from emberwatch.agent import runbooks
+from emberwatch.agent import store as agent_store
+from emberwatch.agent.cli import DEFAULT_EVAL_CASES, load_eval_cases, retrieval_scores
+from emberwatch.mcp_server.server import ollama_embedder
 
 pytestmark = [pytest.mark.integration, pytest.mark.ollama]
 

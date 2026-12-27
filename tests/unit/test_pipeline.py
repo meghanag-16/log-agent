@@ -1,5 +1,6 @@
 """The shared pipeline on logs of any format: patterns, windows, stack traces, files."""
 
+import gzip
 import json
 import time
 from dataclasses import replace
@@ -8,10 +9,20 @@ from pathlib import Path
 
 import pytest
 
-from log_agent.logs.formats import FORMATS
-from log_agent.pipeline.analysis import MAX_EXAMPLES, MAX_TRACE, Analyzer, analyse, analyse_file
-from log_agent.pipeline.lines import LogPipeline, settings_for
-from log_agent.pipeline.windows import LINES_PER_WINDOW
+from emberwatch.detection.incidents import find_incidents
+from emberwatch.logs.formats import FORMATS
+from emberwatch.pipeline.analysis import (
+    MAX_EXAMPLES,
+    MAX_LINE,
+    MAX_TRACE,
+    Analyzer,
+    analyse,
+    analyse_file,
+    check_unpacked_size,
+    read_lines,
+)
+from emberwatch.pipeline.lines import LogPipeline, settings_for
+from emberwatch.pipeline.windows import LINES_PER_WINDOW
 
 TRACES = Path(__file__).parents[1] / "fixtures" / "traces"
 APP = "2026-12-19 10:0{m}:0{s},000 - shop.db - {level} - {text}"
@@ -217,3 +228,74 @@ def test_odd_values_are_read_as_text_not_a_crash(line):
         assert analyse(lines).n_lines == len(lines)
     for fmt in FORMATS:
         list(LogPipeline(replace(settings_for(None, []), format=fmt)).events([(1, line)]))
+
+
+def test_a_baseline_makes_known_errors_ordinary_and_shows_what_is_new():
+    """Alone, both errors of the short log are new. After an ordinary day, only the second."""
+    usual = [_app(m, s, "ERROR", f"retry {s} of the mail server failed")
+             for m in range(9) for s in range(0, 9, 3)]  # fmt: skip
+    usual += [_app(8, 9, "INFO", f"request {i} done") for i in range(270)]
+    log = [
+        _app(1, 1, "ERROR", "retry 7 of the mail server failed"),
+        _app(1, 2, "ERROR", "disk sda is full"),
+    ]
+    alone, known = analyse(log), analyse(log, baseline=usual)
+    [i] = find_incidents(alone.windows, 1, alone.before)
+    [j] = find_incidents(known.windows, 1, known.before)
+    names = {p.template_id: p.template for p in known.patterns}
+    assert len(i.new) == 2 and [names[t] for t in j.new] == ["disk sda is full"]
+    # The baseline is not part of the log: lines, numbers and times are those of the log.
+    assert (known.n_lines, known.n_errors, known.first_ts) == (2, 2, alone.first_ts)
+    assert [p.first_line for p in sorted(known.patterns, key=lambda p: p.first_line)] == [1, 2]
+    assert (known.before.n_lines, known.before.n_windows) == (297, 9)
+    burst = [_app(1, 1, "ERROR", "retry 7 of the mail server failed")] * 30
+    again = analyse(burst, baseline=usual)
+    [k] = find_incidents(again.windows, 1, again.before)
+    assert k.spike and not k.new  # known, but far more often than usual
+
+
+def test_an_error_before_the_first_time_is_not_lost():
+    banner = ["FATAL cannot read the settings", _app(0, 1, "INFO", "started")]
+    a = analyse(banner)
+    [w] = a.windows
+    assert (w.start, w.n_lines, w.n_errors) == (datetime(2026, 12, 19, 10), 2, 1)
+    assert len(find_incidents(a.windows)) == 1
+
+
+def test_a_damaged_or_huge_compressed_log_is_refused_with_its_name(tmp_path):
+    whole = gzip.compress("\n".join(LOG * 200).encode())
+    broken = bytearray(whole)
+    broken[len(whole) // 2] ^= 0xFF
+    for data in (whole[:-20], bytes(broken), b"not gzip"):
+        (tmp_path / "app.gz").write_bytes(data)
+        with pytest.raises(ValueError, match="app.gz is not a complete .gz file"):
+            analyse_file(tmp_path / "app.gz")
+    (tmp_path / "app.gz").write_bytes(gzip.compress(b"x" * 3_000_000))
+    check_unpacked_size(tmp_path / "app.gz", 3_000_000)
+    with pytest.raises(ValueError, match="unpacks to more than 2 MB"):
+        check_unpacked_size(tmp_path / "app.gz", 2 * 2**20)
+
+
+def test_a_very_long_line_is_cut_and_the_next_one_is_read(tmp_path):
+    path = tmp_path / "app.log"
+    path.write_text("ERROR " + "x" * (3 * MAX_LINE) + "\nERROR disk full\n")
+    first, second = read_lines(path)
+    assert (len(first), second) == (MAX_LINE, "ERROR disk full")
+    path.write_text("a" * MAX_LINE + "\nb")  # exactly as long as the limit
+    assert [len(ln) for ln in read_lines(path)] == [MAX_LINE, 1]
+
+
+def test_a_live_log_without_a_year_is_of_this_year():
+    def last_time(now, line):
+        analyzer = Analyzer(now=lambda: now)
+        analyzer.feed([line])
+        analyzer.flush()
+        return analyzer.result().last_ts
+
+    line = "{} host sshd[7]: Failed password for root"
+    assert last_time(datetime(2026, 6, 3), line.format("Jun  3 10:00:00")).year == 2026
+    new_year = datetime(2027, 1, 1, 0, 1)
+    assert last_time(new_year, line.format("Dec 31 23:59:59")).year == 2026
+    assert last_time(new_year, line.format("Jan  1 00:00:30")).year == 2027
+    # A line without any time has the time of its arrival.
+    assert last_time(new_year, "disk failed") == new_year

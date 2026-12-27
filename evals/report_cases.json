@@ -1,0 +1,20 @@
+[
+  {"name": "shop: database stopped", "log": "demo/shop_recording.log.gz", "start": "2026-12-26 04:35",
+   "cause": "The PostgreSQL database was stopped: it was scaled down to 0 replicas and shut down. The payments and orders services could then not connect to it, and the web server answered requests with 502."},
+  {"name": "shop: bad release", "log": "demo/shop_recording.log.gz", "start": "2026-12-26 04:48",
+   "cause": "A new version of the payments service was rolled out and has a bug: every request fails with KeyError 'currency' in the function pay. The orders service gets status 500 from payments and the web server answers 502. The database works."},
+  {"name": "shop: out of memory", "log": "evals/shop/out-of-memory.log.gz", "start": "2026-12-26 04:52",
+   "cause": "The containers of the orders service use more memory than their limit and are killed by Kubernetes (OOMKilled, exit code 137) again and again. While they are down, the web server cannot reach orders and answers 502."},
+  {"name": "shop: slow payments", "log": "evals/shop/slow-payments.log.gz", "start": "2026-12-26 04:55",
+   "cause": "After a new rollout the payments service answers too slowly: the calls of the orders service to payments time out, and the web server answers 504. The payments service is running and does not report errors itself."},
+  {"name": "shop: missing image", "log": "evals/shop/missing-image.log.gz", "start": "2026-12-26 04:58",
+   "cause": "A rollout of payments names the container image shop-app:missing. It is not on the node and cannot be pulled, because the registry is not reachable from there (ErrImagePull, ImagePullBackOff), so the new payments container never starts. Orders are still served by the old containers."},
+  {"name": "BGL: program image cannot be loaded", "log": "demo/BGL_sample.log.gz", "start": "2005-09-10 23:41",
+   "cause": "A job could not start because its program image could not be loaded: the file is missing or its permissions deny access. It is a wrong path or wrong rights of the user's program, not a hardware fault."},
+  {"name": "BGL: login folder missing, power fault", "log": "demo/BGL_sample.log.gz", "start": "2005-09-19 13:51",
+   "cause": "Jobs failed because their working directory does not exist (LOGIN chdir failed: No such file or directory). In the same period a power module of a node card reported a fault, which is the line the operators marked as an alert."},
+  {"name": "BGL: file system not mounted", "log": "demo/BGL_sample.log.gz", "start": "2005-09-13 08:49",
+   "cause": "The Lustre file system could not be mounted on about a thousand I/O nodes at once, which points to the file system or the network to it, not to single nodes."},
+  {"name": "BGL: kernel terminated next to failed logins", "log": "BGL", "start": "2005-09-20 17:56",
+   "cause": "Jobs failed because program images and working directories are missing. In the same incident the kernel of 512 nodes was terminated after a bad message header, which are the lines the operators marked as alerts; a report that leaves this second failure out is incomplete."}
+]

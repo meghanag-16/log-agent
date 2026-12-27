@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from log_agent.detection.metrics import evaluate
-from log_agent.detection.models import train_isolation_forest, train_random_forest
+from emberwatch.detection.metrics import evaluate
+from emberwatch.detection.models import train_isolation_forest, train_random_forest
 
 
 def _toy_data(seed=0):

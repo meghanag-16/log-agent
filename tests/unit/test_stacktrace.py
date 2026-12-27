@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from log_agent.logs.stacktrace import find_traces
+from emberwatch.logs.stacktrace import find_traces
 
 TRACES = Path(__file__).parents[1] / "fixtures" / "traces"
 

@@ -1,7 +1,8 @@
 # Runbooks
 
-Hand-written runbooks: five general ones for any system (service-unreachable,
-slow-or-overloaded-service, resource-exhausted, access-denied, crash-or-bad-release), four
+Hand-written runbooks: six general ones for any system (service-unreachable,
+slow-or-overloaded-service, resource-exhausted, access-denied, crash-or-bad-release,
+container-restarts), four
 for the failures in BGL (bgl-*) and eight for those in HDFS_v1. The agent embeds every
 section of every file in this folder with the Ollama embedding model, stores the
 vectors in PostgreSQL (pgvector) and retrieves the closest sections when it explains an
@@ -14,7 +15,7 @@ retrieved on its own. Log signs are written in masked form (`<IP>`, `<BLOCK_ID>`
 same form the agent sees, so retrieval matches on the same words. A line `Systems: HDFS, Hadoop`
 under the title limits a runbook to logs of those formats; without it, it is for any log.
 
-After editing a file, run `log-agent-explain index` again; unchanged files are skipped.
+After editing a file, run `emberwatch explain index` again; unchanged files are skipped.
 This README is not indexed.
 
 The steps are general operations guidance written for this project. Review them against the

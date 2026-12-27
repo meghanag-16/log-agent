@@ -1,7 +1,7 @@
-name: log_agent
+name: emberwatch
 version: "0.1.0"
 config-version: 2
-profile: log_agent
+profile: emberwatch
 
 model-paths: ["models"]
 test-paths: ["tests"]
@@ -15,7 +15,7 @@ flags:
 
 vars:
   # The datasets the models are built for. Other logs in the raw tables are left out:
-  # they are analysed in memory (log-agent analyze) and need no models.
+  # they are analysed in memory (emberwatch analyze) and need no models.
   datasets: [HDFS_v1, BGL]
   # A partial load (--max-lines) leaves some labelled sessions without log lines.
   # Run with --vars '{label_coverage_severity: warn}' to report that as a warning only.
@@ -28,7 +28,7 @@ vars:
   # timestamps_parse test fails.
   max_untimed_share: 0.05
   # When a message template counts as an error. The same rule and patterns as
-  # src/log_agent/logs/errors.py, which explains them; a unit test keeps the two equal.
+  # src/emberwatch/logs/errors.py, which explains them; a unit test keeps the two equal.
   error_levels: [ERROR, FATAL]
   info_levels: [DEBUG, INFO]
   thrown_pattern: '(^|[^\w])[A-Z]\w*(Exception|Error)(?!\w)|(^|[^\w])Exception (in|while|when|writing|reading|during|<\*>)|[Rr]eceived exception|Traceback \(most recent call last\)'
@@ -36,7 +36,7 @@ vars:
   harmless_pattern: '(?i)(^|[^\w.])(0|no|zero|without|without any) (errors?|failures?|failed|exceptions?)(?!\w)|(errors?|failures?|failed|errno)\s*[=:]\s*(0|none|null|false)(?![\w.])|errors?(\(s\))? (\w+ ){0,4}corrected'
 
 models:
-  log_agent:
+  emberwatch:
     base:
       +materialized: view
     marts:

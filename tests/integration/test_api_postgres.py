@@ -11,25 +11,24 @@ import uuid
 from datetime import datetime
 
 import anyio
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from mcp import Client
 from psycopg import sql
+from streamlit.testing.v1 import AppTest
 
-from log_agent import db
-from log_agent.agent import runbooks
-from log_agent.agent import store as agent_store
-from log_agent.agent.graph import LogAgent, ModelUnavailable, ToolCallError, call_tool
-from log_agent.agent.schemas import AgentResult, Explanation
-from log_agent.api.app import create_app
-from log_agent.deploy_diff import store as diff_store
-from log_agent.deploy_diff.windows import WindowSpec, run_diff
-from log_agent.detection import store as detection_store
-from log_agent.detection.metrics import Metrics
-from log_agent.ingestion.batch import ingest
-from log_agent.llm.router import Routed
-from log_agent.mcp_server.server import build_server
-from log_agent.sources import FileSource, StoredSource
+from emberwatch import db
+from emberwatch.agent.graph import ToolCallError, call_tool
+from emberwatch.api.app import create_app
+from emberwatch.dashboard import client as dashboard_client
+from emberwatch.deploy_diff import store as diff_store
+from emberwatch.deploy_diff.windows import WindowSpec, run_diff
+from emberwatch.detection import store as detection_store
+from emberwatch.detection.metrics import Metrics
+from emberwatch.ingestion.batch import ingest
+from emberwatch.mcp_server.server import build_server
+from emberwatch.sources import FileSource, StoredSource
 
 pytestmark = pytest.mark.integration
 
@@ -38,18 +37,14 @@ FAILING = "blk_-4444444444444444444"  # 16 lines; the last three are its failure
 THIRD = "blk_3333333333333333333"  # 14 lines, shares one line with FAILING
 NORMAL = "blk_1111111111111111111"
 PER_MINUTE = [7, 8, 9, 9, 8, 9, 5]  # lines in 20:36, 20:37, ... 20:42
-ANSWER = {
-    "summary": "A write pipeline for the block failed.",
-    "likely_cause": "A DataNode in the pipeline reset the connection.",
-    "suggested_next_step": "Check the DataNode logs around the failure.",
-}
 NO_RUN = str(uuid.UUID(int=0))
 
 # What dbt builds from the raw tables, for the columns the API reads.
 DBT_TABLES = """
 CREATE SCHEMA {d};
 CREATE TABLE {d}.template_error_flags AS
-    SELECT dataset, template_id, template, count(*) AS n_lines, min(ts) AS first_ts,
+    SELECT dataset, template_id, template, min(component) AS component,
+           count(*) AS n_lines, min(ts) AS first_ts,
            max(ts) AS last_ts, array_agg(DISTINCT level) AS levels,
            count(*) FILTER (WHERE template ILIKE '%exception%') AS n_error_lines,
            false AS level_is_error, template ILIKE '%exception%' AS text_is_error,
@@ -96,19 +91,10 @@ def _save_run(conn, schema, model, f1, flagged):
     )  # fmt: skip
 
 
-def _explanation(kind, target, summary, source="model", **more):
-    return AgentResult(
-        kind=kind, target_id=target, explanation=Explanation(**ANSWER | {"summary": summary}),
-        runbook_ids=["write-pipeline-exception"], tools_called=["get_anomaly"], masked_entities=0,
-        prompt_chars=10, latency_ms=12.0, raw_output={"summary": summary}, source=source, model="m",
-        **more,
-    )  # fmt: skip
-
-
 @pytest.fixture(scope="module")
 def served(settings, tmp_path_factory, request):
-    """(settings, ids) of a filled database: the sample log, two detection runs, two saved
-    diffs and three explanations."""
+    """(settings, ids) of a filled database: the sample log, two detection runs and a saved
+    diff."""
     base = f"test_{uuid.uuid4().hex[:10]}"
     s = _settings(settings, base)
     conn = db.connect(settings.database_url)
@@ -147,15 +133,6 @@ def served(settings, tmp_path_factory, request):
         window = WindowSpec(datetime(2008, 11, 9, 20, 42), 5, 1)
         result = run_diff(conn, s.dbt_schema, window, spike_ratio=1.5, min_count=1)
         ids["diff"] = str(diff_store.save_diff(conn, s.diff_schema, result, "Writes failed."))
-        ids["later_diff"] = str(diff_store.save_diff(conn, s.diff_schema, result, None))
-        agent_store.create_tables(conn, s.agent_schema)
-        for name, answer in (
-            ("old", _explanation("anomaly", FAILING, "first answer")),
-            ("new", _explanation("anomaly", FAILING, "second answer", "fallback", attempts=3,
-                                 problems=["not JSON"], injection_flags=[{"where": "line 1"}])),
-            ("diff_answer", _explanation("diff", ids["diff"], "diff answer")),
-        ):  # fmt: skip
-            ids[name] = str(agent_store.save_explanation(conn, s.agent_schema, answer))
         yield s, ids
     finally:
         for schema in (base, s.dbt_schema, s.detection_schema, s.diff_schema, s.agent_schema):
@@ -164,293 +141,39 @@ def served(settings, tmp_path_factory, request):
 
 
 @pytest.fixture
-def get(served, tmp_path):
-    client = TestClient(create_app(served[0], dbt_target=tmp_path))
-
-    def call(path, status=200, **params):
-        r = client.get(path, params=params)
-        assert r.status_code == status, f"{path}: {r.status_code} {r.text}"
-        return r.json()
-
-    return call
+def client(served):
+    with TestClient(create_app(served[0])) as c:
+        yield c
 
 
-def _agent(s, embed, answer=ANSWER):
-    def factory(settings, use_cache):
-        def generate(*_):
-            if answer is None:
-                raise ModelUnavailable("model is not running")
-            return Routed(dict(answer), "fake", "model", 0)
-
-        return LogAgent(s, generate=generate, embed=embed, cache=None)
-
-    return factory
-
-
-# --- reading ---------------------------------------------------------------------------
-
-
-def test_status_and_templates_count_only_the_served_dataset(get):
-    status = get("/ingest/status")
-    assert status["counts"] == {
-        "raw_logs": N_LINES, "log_line_sessions": N_LINES + 1, "templates": 8, "session_labels": 3,
-    }  # fmt: skip
-    assert status["labelled_anomalies"] == 1
-    assert [(c["source"], c["last_line_no"]) for c in status["checkpoints"]] == [
-        ("hdfs_sample.log", N_LINES)
-    ]
-    templates = get("/templates")
-    assert [t["n_lines"] for t in templates] == [12, 12, 12, 12, 4, 1, 1, 1]  # frequent first
-    assert sum(t["is_error"] for t in templates) == 2
-    allocate = next(t for t in templates if "allocateBlock" in t["template"])
-    one = get(f"/templates/{allocate['template_id']}", examples=2)
-    assert one["n_lines"] == 4 and len(one["example_lines"]) == 2 and one["is_error"] is False
-    assert (one["first_ts"], one["last_ts"]) == ("2008-11-09 20:36:15", "2008-11-09 20:40:48")
-    assert "blk_" not in str(one)
-    assert "999 does not exist" in get("/templates/999", status=404)["detail"]
-    scan = get("/guardrails/scan")
-    assert scan == {"checked": 9, "flagged": []}  # the one endpoint over all datasets
+def test_a_stored_dataset_through_the_api(client):
+    info = client.get("/logs/HDFS_v1").json()
+    assert (info["n_lines"], info["format"]) == (N_LINES, "HDFS")
+    assert list(info["errors_by_layer"]) == ["database and storage"]
+    points = client.get("/logs/HDFS_v1/timeline").json()["points"]
+    assert [p["n_lines"] for p in points] == PER_MINUTE
+    [incident] = client.get("/logs/HDFS_v1/incidents").json()["incidents"]
+    assert (incident["severity"], incident["start"]) == ("medium", "2008-11-09 20:42:00")
+    # The blocks behind the two error lines, unmasked, and the lines themselves, masked.
+    affected = client.get("/logs/HDFS_v1/incidents/1").json()["affected"]
+    assert affected["blocks"] == [[FAILING, 2]] and affected["machines"]
+    lines = client.get("/logs/HDFS_v1/lines", params={"incident": 1, "errors_only": True}).json()
+    assert [ln["line_no"] for ln in lines] == [53, 54] and "blk_" not in str(lines)
+    around = client.get("/logs/HDFS_v1/incidents/1/around").json()
+    assert [ln["line_no"] for ln in around] == list(range(48, N_LINES + 1))
+    assert [ln["line_no"] for ln in around if ln["is_error"]] == [53, 54]
+    [bgl] = client.get("/logs/BGL/incidents").json()["incidents"]
+    assert bgl["layers"] == {"system": 30}
+    assert client.get("/logs/BGL/incidents/1").json()["affected"]["machines"] == [["R02-M1", 30]]
 
 
-def test_anomalies_are_paged_by_score(get, served):
-    ids = served[1]
-    page = get("/anomalies")
-    assert (page["run_id"], page["total"]) == (ids["forest"], 2)
-    assert [b["block_id"] for b in page["blocks"]] == [FAILING, THIRD]
-    second = get("/anomalies", limit=1, offset=1)
-    assert second["total"] == 2 and [b["block_id"] for b in second["blocks"]] == [THIRD]
-    everything = get("/anomalies", test_only=False)
-    assert [b["block_id"] for b in everything["blocks"]] == [NORMAL, FAILING, THIRD]
-    assert get("/anomalies", model="isolation_forest")["run_id"] == ids["isolation"]
-    assert get("/anomalies", run_id=ids["isolation"])["total"] == 1  # not the default run
-    runs = get("/detection/runs")
-    assert [(r["model"], r["n_flagged"]) for r in runs] == [
-        ("isolation_forest", 1), ("random_forest", 3),
-    ]  # fmt: skip
-    assert len(get("/detection/runs", limit=1)) == 1
-
-
-def test_block_shows_its_lines_label_and_runs(get):
-    block = get(f"/blocks/{FAILING}", max_lines=5)
-    assert (block["n_events"], len(block["lines"]), block["lines_truncated"]) == (16, 5, 11)
-    assert [e["count"] for e in block["events"]] == [1, 3, 3, 3, 3, 1, 1, 1]
-    assert [e["is_error"] for e in block["events"]] == [False] * 5 + [True, True, False]
-    assert (block["first_ts"], block["last_ts"]) == ("2008-11-09 20:40:48", "2008-11-09 20:42:33")
-    assert block["label"] == "Anomaly"
-    assert [(f["model"], f["score"]) for f in block["flagged_by"]] == [
-        ("isolation_forest", 0.7), ("random_forest", 0.93),
-    ]  # fmt: skip
-    whole = get(f"/blocks/{FAILING}")
-    assert len(whole["lines"]) == 16 and whole["lines_truncated"] == 0
-    unlabelled = get("/blocks/blk_-2222222222222222222")
-    assert unlabelled["label"] is None and unlabelled["flagged_by"] == []
-
-
-def test_explanations_are_filtered_and_newest_first(get, served):
-    ids = served[1]
-
-    def found(**filters):
-        return [e["explanation_id"] for e in get("/explanations", **filters)]
-
-    assert found() == [ids["diff_answer"], ids["new"], ids["old"]]
-    assert found(target_id=FAILING) == [ids["new"], ids["old"]]
-    assert found(kind="anomaly", source="model") == [ids["old"]]
-    assert found(limit=1) == [ids["diff_answer"]] and found(target_id="blk_0") == []
-    assert get(f"/explanations/{ids['old']}")["raw_output"] == {"summary": "first answer"}
-    get(f"/explanations/{NO_RUN}", status=404)
-    stats = get("/guardrails/cache")
-    assert stats["explanations_with_flags"] == stats["explanations_with_rejected_answers"] == 1
-    assert stats["mean_model_calls"] == 1.67  # (1 + 3 + 1) / 3
-
-
-def test_minutes_and_saved_diffs(get, served):
-    ids = served[1]
-    assert get("/diff/range") == {"start": "2008-11-09 20:36:00", "end": "2008-11-09 20:42:00"}
-    minutes = get("/diff/timeline")
-    assert [m["n_lines"] for m in minutes] == PER_MINUTE
-    assert [m["n_error_lines"] for m in minutes] == [0, 0, 0, 0, 0, 0, 2]
-    part = get("/diff/timeline", start="2008-11-09 20:37", end="2008-11-09 20:39")
-    assert [m["n_lines"] for m in part] == PER_MINUTE[1:3]  # the end minute is not included
-    picks = get("/diff/suggest", before_minutes=2, after_minutes=1, min_error_lines=2)
-    assert [(p["rank"], p["at"], p["jump_points"]) for p in picks] == [
-        (1, "2008-11-09 20:42:00", 40.0)
-    ]
-    assert get("/diff/suggest", before_minutes=2, after_minutes=1, min_error_lines=3) == []
-
-    assert [d["diff_id"] for d in get("/diffs")] == [ids["later_diff"], ids["diff"]]
-    assert get("/diffs", limit=1)[0]["n_error_changes"] == 2
-    saved = get(f"/diffs/{ids['diff']}")
-    assert (saved["lines_before"], saved["lines_after"]) == (sum(PER_MINUTE[1:6]), PER_MINUTE[6])
-    assert (saved["error_share_before"], saved["error_share_after"]) == (0.0, 0.4)
-    assert [c["change"] for c in saved["changes"]] == ["new", "new"]
-    assert saved["hidden_non_error_changes"] == 6 and saved["summary"] == "Writes failed."
-    assert [e["explanation_id"] for e in saved["explanations"]] == [ids["diff_answer"]]
-    every = get(f"/diffs/{ids['diff']}", all_templates=True)
-    assert len(every["changes"]) == 8 and every["hidden_non_error_changes"] == 0
-    get(f"/diffs/{NO_RUN}", status=404)
-
-
-def test_report_and_overview_put_the_parts_together(get, served):
-    ids = served[1]
-    report = get("/report")
-    assert report["run"]["run_id"] == ids["forest"]  # the best F1, not the newest
-    assert report["errors"] == {
-        "n_lines": N_LINES, "n_error_lines": 2,
-        "start": "2008-11-09 20:36:00", "end": "2008-11-09 20:42:00",
-    }  # fmt: skip
-    by_block = {i["example_block"]: i for i in report["incidents"]}
-    assert set(by_block) == {FAILING, THIRD}  # NORMAL was flagged in the training part only
-    failed = by_block[FAILING]
-    assert len(failed["templates"]) == 2 and failed["n_confirmed"] == 1
-    assert all("exception" in t["template"].lower() for t in failed["templates"])
-    assert failed["explanation"]["summary"] == "second answer"  # the newest one
-    assert by_block[THIRD]["explanation"] is None and by_block[THIRD]["templates"] == []
-    assert report["rises"] == []  # the sample is shorter than the two hours compared
-    other = get("/report", run_id=ids["isolation"], incidents=1, rises=0)
-    assert [i["example_block"] for i in other["incidents"]] == [FAILING]
-    assert other["rises"] is None
-    get("/report", status=404, run_id=NO_RUN)
-    overview = get("/overview")
-    assert overview["log_range"]["end"] == "2008-11-09 20:42:00"
-    assert len(overview["runs"]) == len(overview["diffs"]) == 2
-    assert overview["quality"] is None and overview["runbooks"] == []
-
-
-def test_runbook_search_and_its_score(ingest_schema, settings, tmp_path, runbooks_dir, fake_embed):
-    conn, base = ingest_schema
-    s = _settings(settings, base)
-    agent_store.create_tables(conn, s.agent_schema)
-    try:
-        chunks = runbooks.load_runbooks(runbooks_dir)
-        runbooks.index_runbooks(conn, s.agent_schema, chunks, fake_embed, s.embed_model)
-        cases = tmp_path / "cases.csv"
-        cases.write_text(
-            "query,expected_runbook\n"
-            "PendingReplicationMonitor timed out,replication-timeout\n"
-            "PendingReplicationMonitor timed out,no-such-runbook\n"
-        )
-        app = create_app(s, embed_factory=lambda _s: fake_embed, eval_cases=cases)
-        client = TestClient(app)
-        body = {"query": "PendingReplicationMonitor timed out", "k": 2, "mode": "keyword"}
-        found = client.post("/runbooks/search", json=body).json()
-        assert found["mode"] == "keyword" and len(found["hits"]) <= 2
-        assert found["hits"][0]["runbook_id"] == "replication-timeout"
-        score = client.get("/runbooks/eval", params={"mode": "keyword"}).json()
-        assert score["scores"]["keyword"]["hit@1"] == 0.5  # one of the two is right
-        assert [q["rank"] for q in score["queries"]] == [1, None]
-        listed = client.get("/runbooks").json()
-        assert len(listed["indexed"]) == len(chunks)
-    finally:
-        conn.execute(
-            sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(s.agent_schema))
-        )
-
-
-# --- what goes wrong -------------------------------------------------------------------
-
-
-def test_nothing_built_yet_names_the_command_to_run(served, tmp_path, fake_embed):
-    s = _settings(served[0], "test_never_created")
-    app = create_app(s, dbt_target=tmp_path, embed_factory=lambda _s: fake_embed)
-    client = TestClient(app)
-    at = "2008-11-09 20:42"
-    for method, path, body, command in (
-        ("GET", "/templates", None, "Load data"),
-        ("GET", "/anomalies", None, "train the detectors"),
-        ("GET", "/diff/range", None, "dbt build"),
-        ("GET", "/diff/suggest", None, "dbt build"),
-        ("GET", f"/diffs/{NO_RUN}", None, "log-agent-diff run"),
-        ("POST", "/diff", {"at": at, "save": False}, "dbt build"),
-        ("POST", "/diff", {"suggested": 1}, "dbt build"),
-        ("POST", "/runbooks/search", {"query": "x"}, "log-agent-explain index"),
-        ("GET", "/runbooks/eval", None, "log-agent-explain index"),
-        ("POST", "/explain/blk_1", None, "log-agent-detect train"),
-    ):
-        r = client.request(method, path, json=body)
-        assert r.status_code == 404 and command in r.json()["detail"], f"{path}: {r.text}"
-    # The two pages that collect everything still answer, with empty parts.
-    assert client.get("/report").json()["run"] is None
-    assert client.get("/overview").json()["ingestion"] is None
-
-
-def test_values_the_database_cannot_hold_are_422(served, tmp_path):
-    client = TestClient(create_app(served[0], dbt_target=tmp_path))
-    huge = 10**20
-    for method, path, body in (
-        ("GET", "/blocks/%00", None),
-        ("GET", "/explanations?target_id=%00", None),
-        ("GET", f"/anomalies?offset={huge}", None),
-        ("POST", "/diff", {"at": "0001-01-01 00:00"}),
-        ("POST", "/diff", {"at": "9999-12-31 23:59"}),
-    ):
-        r = client.request(method, path, json=body)
-        assert r.status_code == 422, f"{path} {body}: {r.status_code} {r.text}"
-
-
-def test_explain_and_diff_when_the_model_works_and_when_not(served, tmp_path, fake_embed):
-    s, ids = served
-    works = TestClient(create_app(s, agent_factory=_agent(s, fake_embed), dbt_target=tmp_path))
-    broken = TestClient(
-        create_app(s, agent_factory=_agent(s, fake_embed, None), dbt_target=tmp_path)
-    )
-    answer = works.post(f"/explain/{FAILING}", params={"save": False}).json()
-    assert answer["summary"] == ANSWER["summary"] and answer["explanation_id"] is None
-    assert works.post("/explain/blk_0").status_code == 404  # never flagged
-    assert works.post("/explain/not-a-uuid", params={"kind": "diff"}).status_code == 422
-    # Without the model the rules answer, and the answer says so.
-    fallback = broken.post(f"/explain/{FAILING}", params={"save": False}).json()
-    assert fallback["source"] == "fallback" and fallback["problems"]
-
-    body = {"at": "2008-11-09 20:42:30", "before_minutes": 5, "after_minutes": 1,
-            "spike_ratio": 1.5, "min_count": 1, "save": False}  # fmt: skip
-    made = works.post("/diff", json=body).json()
-    assert made["deploy_at"] == "2008-11-09 20:42:00"  # whole minutes
-    assert made["diff_id"] is None and made["summary"] == ANSWER["summary"]
-    assert (made["error_lines_before"], made["error_lines_after"]) == (0, 2)
-    assert len(made["changes"]) == 2
-    quiet = broken.post("/diff", json=body).json()
-    assert quiet["summary"] is None and len(quiet["changes"]) == 2  # the numbers still come
-    plain = works.post("/diff", json=body | {"explain": False, "all_templates": True}).json()
-    assert plain["explanation"] is None and len(plain["changes"]) == 8
-    empty = works.post("/diff", json=body | {"at": "2008-11-09 20:36"})
-    assert empty.status_code == 422 and "the before window has no log lines" in empty.text
-
-    pick = {k: v for k, v in body.items() if k != "at"} | {
-        "suggested": 1, "before_minutes": 2, "min_error_lines": 1, "explain": False,
-    }  # fmt: skip
-    chosen = works.post("/diff", json=pick).json()
-    assert chosen["deploy_at"] == "2008-11-09 20:42:00" and chosen["time_source"] == "suggested"
-    too_many = works.post("/diff", json=pick | {"suggested": 2})
-    assert too_many.status_code == 422 and "there are 1 suggestions" in too_many.text
-    assert [d["diff_id"] for d in works.get("/diffs").json()] == [ids["later_diff"], ids["diff"]]
-
-
-def test_posted_lines_continue_the_source_and_wait_for_the_lock(ingest_schema, settings, tmp_path):
-    conn, raw = ingest_schema
-    client = TestClient(create_app(_settings(settings, raw), dbt_target=tmp_path))
-    line = "081109 2036{:02d} 143 INFO dfs.DataNode: {}"
-
-    def post(messages, **more):
-        lines = [line.format(i, m) for i, m in enumerate(messages)]
-        body = {"dataset": "HDFS_v1", "source": "app.log", "lines": lines} | more
-        return client.post("/ingest", json=body)
-
-    keys = ("first_line_no", "last_line_no", "rows_inserted", "lines_skipped", "templates_new",
-            "templates_total")  # fmt: skip
-    first = post(["Deleting block blk_1 file /a", "Starting periodic scan", "Starting up now ok"])
-    assert [first.json()[k] for k in keys] == [1, 3, 3, 0, 3, 3]
-    second = post(["Deleting block blk_2 file /b"])
-    assert [second.json()[k] for k in keys] == [4, 4, 1, 0, 0, 3]
-    again = post(["Deleting block blk_1 file /a", "x"], first_line_no=4)  # line 4 is stored
-    assert [again.json()[k] for k in keys] == [4, 5, 1, 1, 1, 4]
-    assert (again.json()["lines_seen"], again.json()["session_links_inserted"]) == (2, 0)
-    assert first.json()["session_links_inserted"] == 1 and "dbt build" in first.json()["next"]
-    own = post(["disk is full"], dataset="my-app").json()
-    assert own["first_line_no"] == 1 and "HDFS_v1 and BGL only" in own["next"]
-    with db.connect(settings.database_url) as other:
-        assert db.try_ingest_lock(other)
-        busy = post(["x"])
-    assert busy.status_code == 409 and "another ingest is running" in busy.json()["detail"]
+def test_what_the_database_does_not_have_or_cannot_hold(client, served):
+    empty = _settings(served[0], "test_never_created")
+    missing = TestClient(create_app(empty)).get("/logs/HDFS_v1")
+    assert missing.status_code == 404 and "dbt build" in missing.json()["detail"]
+    for text in ("a\x00b", "%", "B_OCK", "'; DROP TABLE x --"):
+        r = client.get("/logs/HDFS_v1/lines", params={"text": text})
+        assert r.status_code in (200, 422) and (r.status_code == 422 or r.json() == []), text
 
 
 # --- the same facts through the MCP tools ----------------------------------------------
@@ -535,7 +258,7 @@ def test_mcp_tools_say_what_is_missing(served, fake_embed):
         ("get_deploy_diff", {"diff_id": NO_RUN}),
     ])  # fmt: skip
     for text, expected in zip(
-        got, ["detect train", "detect train", "dbt build", "log-agent-diff run"], strict=True
+        got, ["detect train", "detect train", "dbt build", "emberwatch diff run"], strict=True
     ):
         assert expected in text
 
@@ -566,6 +289,9 @@ def test_a_stored_log_answers_the_checks_like_its_file(served, fake_embed, fixtu
         [53, 54],
         [51, 52],
     )
+    for text in ("packetresponder TERMINATING", "terminating", "block <BLOCK_ID> size"):
+        numbers = [[ln["line_no"] for ln in s.lines(text=text, limit=50)] for s in (stored, file)]
+        assert numbers[0] == numbers[1] != []
     [incident] = stored.incidents
     failing = incident.patterns[0]
     assert [ln["line_no"] for ln in stored.variants(failing, 5, incident)] == [53]
@@ -596,4 +322,31 @@ def test_a_stored_log_answers_the_checks_like_its_file(served, fake_embed, fixtu
     query = {"query": "Power Good signal deactivated", "log": "HDFS_v1"}
     for_hdfs = anyio.run(ask, "search_runbooks", query)["hits"]
     assert not [h for h in for_hdfs if h["runbook_id"].startswith("bgl-")]
-    assert "log-agent-explain index" in found["note"]
+    assert "emberwatch explain index" in found["note"]
+
+
+def test_the_bgl_page_shows_every_stored_line(client, monkeypatch, tmp_path):
+    """Incidents of a stored log have a start and no line numbers, unlike those of a file."""
+
+    def send(method, url, timeout=None, **kwargs):
+        return client.request(method, url.removeprefix(dashboard_client.API_URL), **kwargs)
+
+    def page():
+        from emberwatch.dashboard import bgl
+
+        bgl.render()
+
+    monkeypatch.setenv("EMBERWATCH_HOME", str(tmp_path))
+    for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OLLAMA_DISABLED", "1")
+    monkeypatch.setattr(httpx, "request", send)
+    at = AppTest.from_function(page, default_timeout=60).run()
+    at.toggle(key="bgl_whole").set_value(True).run()
+    assert not at.exception and not at.error
+    assert [m.value for m in at.metric if m.label == "Error lines"] == ["30"]
+    assert "`R02-M1`" in " ".join(m.value for m in at.markdown)
+    for label in ("Investigate with the agent", "Play", "Next", "Next", "Next"):
+        [b for b in at.button if b.label == label][0].click().run()
+        assert not at.exception and not at.error, label
+    assert sum("Likely cause" in m.value for m in at.markdown) == 2  # in the demo and below it

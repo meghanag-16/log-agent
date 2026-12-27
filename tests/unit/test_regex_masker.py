@@ -1,6 +1,6 @@
 import pytest
 
-from log_agent.masking.regex_masker import extract_block_ids, mask_text
+from emberwatch.masking.regex_masker import extract_block_ids, mask_text
 
 
 @pytest.mark.parametrize(

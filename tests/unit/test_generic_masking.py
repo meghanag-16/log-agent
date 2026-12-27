@@ -1,4 +1,4 @@
-from log_agent.logs.masking import redact, template_text
+from emberwatch.logs.masking import redact, template_text
 
 
 def test_secrets_are_redacted():

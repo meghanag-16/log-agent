@@ -1,0 +1,150 @@
+{
+  "machine": {
+    "processor": "Intel64 Family 6 Model 189 Stepping 1, GenuineIntel",
+    "cores": 8,
+    "memory_gb": 16,
+    "system": "Windows 11",
+    "python": "3.12.13"
+  },
+  "measured": "2026-12-27",
+  "read": [
+    {
+      "lines": 10000,
+      "mb": 1.5,
+      "seconds": 0.6,
+      "incidents": 1,
+      "incident_seconds": 0.0,
+      "memory_mb": 8,
+      "lines_per_second": 16667
+    },
+    {
+      "lines": 100000,
+      "mb": 13.4,
+      "seconds": 4.1,
+      "incidents": 17,
+      "incident_seconds": 2.7,
+      "memory_mb": 86,
+      "lines_per_second": 24390
+    },
+    {
+      "lines": 500000,
+      "mb": 69.1,
+      "seconds": 24.4,
+      "incidents": 55,
+      "incident_seconds": 1.6,
+      "memory_mb": 95,
+      "lines_per_second": 20492
+    }
+  ],
+  "live": [
+    {
+      "lines_per_second": 1000,
+      "lines_lost": 0,
+      "seconds_behind": 0.5,
+      "keeps_up": true
+    },
+    {
+      "lines_per_second": 5000,
+      "lines_lost": 0,
+      "seconds_behind": 1.4,
+      "keeps_up": true
+    },
+    {
+      "lines_per_second": 10000,
+      "lines_lost": 0,
+      "seconds_behind": 3.4,
+      "keeps_up": true
+    },
+    {
+      "lines_per_second": 15000,
+      "lines_lost": 0,
+      "seconds_behind": 12.7,
+      "keeps_up": false
+    }
+  ],
+  "api": [
+    {
+      "users": 10,
+      "requests": 240,
+      "failed": 0,
+      "requests_per_second": 10.2,
+      "median_ms": 12,
+      "p95_ms": 230,
+      "p99_ms": 390,
+      "slowest": "upload 2,000 lines",
+      "slowest_p95_ms": 716
+    },
+    {
+      "users": 25,
+      "requests": 557,
+      "failed": 0,
+      "requests_per_second": 22.5,
+      "median_ms": 20,
+      "p95_ms": 600,
+      "p99_ms": 1300,
+      "slowest": "search",
+      "slowest_p95_ms": 1300
+    },
+    {
+      "users": 50,
+      "requests": 1071,
+      "failed": 0,
+      "requests_per_second": 43.5,
+      "median_ms": 50,
+      "p95_ms": 980,
+      "p99_ms": 1700,
+      "slowest": "newest lines",
+      "slowest_p95_ms": 1900
+    },
+    {
+      "users": 100,
+      "requests": 1281,
+      "failed": 0,
+      "requests_per_second": 52.0,
+      "median_ms": 450,
+      "p95_ms": 2100,
+      "p99_ms": 3100,
+      "slowest": "incidents",
+      "slowest_p95_ms": 3000
+    },
+    {
+      "users": 200,
+      "requests": 1214,
+      "failed": 0,
+      "requests_per_second": 50.6,
+      "median_ms": 1800,
+      "p95_ms": 5500,
+      "p99_ms": 5800,
+      "slowest": "upload 2,000 lines",
+      "slowest_p95_ms": 22000
+    }
+  ],
+  "database": {
+    "lines": 4747963,
+    "open_seconds": 2.2,
+    "users": [
+      {
+        "users": 10,
+        "requests": 218,
+        "failed": 0,
+        "requests_per_second": 8.9,
+        "median_ms": 14,
+        "p95_ms": 190,
+        "p99_ms": 5200,
+        "slowest": "search",
+        "slowest_p95_ms": 5700
+      },
+      {
+        "users": 50,
+        "requests": 850,
+        "failed": 0,
+        "requests_per_second": 34.2,
+        "median_ms": 67,
+        "p95_ms": 590,
+        "p99_ms": 12000,
+        "slowest": "search",
+        "slowest_p95_ms": 13000
+      }
+    ]
+  }
+}

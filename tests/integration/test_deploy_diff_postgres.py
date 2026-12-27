@@ -8,17 +8,14 @@ template 2 stops at 21:00, error template 3 starts at 21:00, and error template 
 from 1 to 6 lines a minute at 21:00.
 """
 
-import dataclasses
 from datetime import datetime, timedelta
 
 import pytest
-from fastapi.testclient import TestClient
 from psycopg import sql
 
-from log_agent.api.app import create_app
-from log_agent.deploy_diff import store
-from log_agent.deploy_diff.suggest import suggest
-from log_agent.deploy_diff.windows import WindowSpec, data_range, run_diff
+from emberwatch.deploy_diff import store
+from emberwatch.deploy_diff.suggest import suggest
+from emberwatch.deploy_diff.windows import WindowSpec, data_range, run_diff
 
 pytestmark = pytest.mark.integration
 
@@ -106,29 +103,6 @@ def test_diff_finds_new_vanished_and_spiking_templates(diff_schemas):
         (diff_id,),
     ).fetchone()[0]
     assert n == 3
-
-
-def test_report_shows_the_rise_with_its_saved_summary(diff_schemas, settings, tmp_path):
-    """Only a diff of the same minute and the same two windows, with a summary, belongs to it."""
-    conn, tables, saved = diff_schemas
-    s = dataclasses.replace(
-        settings, dbt_schema=tables, diff_schema=saved, readonly_database_url=None
-    )
-    store.create_tables(conn, saved)
-    for at, before, after, summary in (
-        (DEPLOY, 60, 60, "errors rose"),
-        (DEPLOY, 60, 30, "other window"),
-        (DEPLOY, 30, 60, "other window"),
-        (DEPLOY - timedelta(minutes=1), 60, 60, "other minute"),
-        (DEPLOY, 60, 60, None),
-    ):
-        store.save_diff(conn, saved, run_diff(conn, tables, WindowSpec(at, before, after)), summary)
-    client = TestClient(create_app(s, dbt_target=tmp_path))
-    rises = client.get("/report").json()["rises"]
-    assert [(r["rank"], r["at"], r["jump_points"]) for r in rises] == [
-        (1, "2008-11-10 21:00:00", 35.71)
-    ]
-    assert rises[0]["diff"]["summary"] == "errors rose"
 
 
 def test_window_without_lines_is_an_error(diff_schemas):

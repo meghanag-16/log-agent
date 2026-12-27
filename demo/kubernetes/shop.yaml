@@ -1,0 +1,174 @@
+# The demo shop: nginx -> orders -> payments, both write to PostgreSQL. The pod node-logs
+# passes on the system log of the machine the cluster runs on. Start it with:
+#   uv run emberwatch demo start
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+  labels: {emberwatch-demo: "true"}  # `emberwatch demo` changes nothing in any other namespace
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: gateway, namespace: shop}
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location = /healthz { access_log off; return 200; }
+      location / {
+        proxy_pass http://orders:8000;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 4s;
+      }
+    }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: tables, namespace: shop}
+data:
+  tables.sql: |
+    CREATE TABLE orders (order_id int, amount numeric, at timestamptz DEFAULT now());
+    CREATE TABLE payments (order_id int, amount numeric, at timestamptz DEFAULT now());
+---
+# A throw-away password: the database is only reachable inside the cluster and holds made-up
+# orders.
+apiVersion: v1
+kind: Secret
+metadata: {name: database, namespace: shop}
+stringData: {password: shop}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gateway, namespace: shop}
+spec: {selector: {app: gateway}, ports: [{port: 80}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: orders, namespace: shop}
+spec: {selector: {app: orders}, ports: [{port: 8000}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: payments, namespace: shop}
+spec: {selector: {app: payments}, ports: [{port: 8000}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: shop}
+spec: {selector: {app: postgres}, ports: [{port: 5432}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gateway, namespace: shop}
+spec:
+  selector: {matchLabels: {app: gateway}}
+  template:
+    metadata: {labels: {app: gateway}}
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.29-alpine
+          readinessProbe: {httpGet: {path: /healthz, port: 80}}
+          resources: {limits: {memory: 64Mi}}
+          volumeMounts: [{name: config, mountPath: /etc/nginx/conf.d}]
+      volumes: [{name: config, configMap: {name: gateway}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders, namespace: shop}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: orders}}
+  template:
+    metadata: {labels: {app: orders}}
+    spec:
+      containers:
+        - name: orders
+          image: shop-app:1
+          imagePullPolicy: IfNotPresent
+          args: [orders]
+          env:
+            - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: database, key: password}}}
+            - {name: CACHE_ORDERS, value: "off"}
+          readinessProbe: {httpGet: {path: /, port: 8000}}
+          resources: {limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: payments, namespace: shop}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: payments}}
+  template:
+    metadata: {labels: {app: payments}}
+    spec:
+      containers:
+        - name: payments
+          image: shop-app:1
+          imagePullPolicy: IfNotPresent
+          args: [payments]
+          env:
+            - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: database, key: password}}}
+            - {name: RELEASE, value: 2.0.0}
+            - {name: DELAY_SECONDS, value: "0"}
+          readinessProbe: {httpGet: {path: /, port: 8000}}
+          resources: {limits: {memory: 96Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: shop}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_USER, value: shop}
+            - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: database, key: password}}}
+          readinessProbe: {exec: {command: [pg_isready, -U, shop, -h, localhost]}}
+          resources: {limits: {memory: 256Mi}}
+          volumeMounts: [{name: tables, mountPath: /docker-entrypoint-initdb.d}]
+      volumes: [{name: tables, configMap: {name: tables}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: traffic, namespace: shop}
+spec:
+  selector: {matchLabels: {app: traffic}}
+  template:
+    metadata: {labels: {app: traffic}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: shop-app:1
+          imagePullPolicy: IfNotPresent
+          args: [traffic]
+          resources: {limits: {memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: node-logs, namespace: shop}
+spec:
+  selector: {matchLabels: {app: node-logs}}
+  template:
+    metadata: {labels: {app: node-logs}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: node-logs
+          image: nginx:1.29-alpine  # already there; only its shell is used
+          command: [sh, -c]
+          args:  # Docker Desktop has no systemd journal; the demo goes on without that layer
+            - >-
+              [ -x /host/usr/bin/journalctl ] &&
+              exec chroot /host journalctl --follow --lines=0 --output=short-iso;
+              echo "INFO this node keeps no journal"; exec sleep infinity
+          resources: {limits: {memory: 64Mi}}
+          volumeMounts: [{name: host, mountPath: /host, readOnly: true}]
+      volumes: [{name: host, hostPath: {path: /}}]
